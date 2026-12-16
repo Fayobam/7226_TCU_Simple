@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>W-CAN v1.0 — Wireless Automotive CAN-Style Bus Protocol Specification</title>
+<style>
+  @page { size: A4; margin: 14mm 15mm 16mm 15mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
+    color: #18202c;
+    font-size: 9.4pt;
+    line-height: 1.44;
+    margin: 0;
+  }
+  .cover-banner {
+    background: linear-gradient(135deg, #101622 0%, #1d2a42 100%);
+    color: #f8fafc;
+    padding: 18px 22px;
+    border-radius: 10px;
+    border-left: 5px solid #e8a42c;
+    margin-bottom: 14px;
+  }
+  .cover-banner .kicker {
+    font-size: 8pt;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    color: #f5bd47;
+    font-weight: 700;
+  }
+  .cover-banner h1 {
+    margin: 4px 0 6px;
+    font-size: 18pt;
+    letter-spacing: -0.3px;
+  }
+  .cover-banner .sub {
+    font-size: 9.5pt;
+    color: #cbd5e1;
+    margin: 0;
+  }
+  .meta-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 10px;
+    font-size: 8.2pt;
+    color: #e2e8f0;
+  }
+  .meta-pill {
+    background: rgba(255,255,255,0.1);
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.16);
+  }
+  h2 {
+    font-size: 11.8pt;
+    color: #0f172a;
+    border-bottom: 1.5px solid #e2e8f0;
+    padding-bottom: 3px;
+    margin: 15px 0 7px;
+    page-break-after: avoid;
+  }
+  h3 {
+    font-size: 10pt;
+    color: #1e293b;
+    margin: 10px 0 5px;
+    page-break-after: avoid;
+  }
+  p { margin: 4px 0 7px; }
+  ul { margin: 4px 0 8px; padding-left: 18px; }
+  li { margin-bottom: 3px; }
+  code {
+    font-family: Consolas, 'Courier New', monospace;
+    font-size: 8.5pt;
+    background: #f1f5f9;
+    padding: 1px 4px;
+    border-radius: 3px;
+    color: #0f172a;
+  }
+  pre {
+    background: #0f172a;
+    color: #e2e8f0;
+    padding: 9px 12px;
+    border-radius: 6px;
+    font-family: Consolas, 'Courier New', monospace;
+    font-size: 8pt;
+    line-height: 1.38;
+    overflow-x: hidden;
+    white-space: pre-wrap;
+    margin: 6px 0 10px;
+    page-break-inside: avoid;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 6px 0 10px;
+    font-size: 8.5pt;
+    page-break-inside: avoid;
+  }
+  th {
+    background: #1e293b;
+    color: #f8fafc;
+    text-align: left;
+    padding: 5px 7px;
+    font-weight: 700;
+  }
+  td {
+    border: 1px solid #cbd5e1;
+    padding: 4.5px 7px;
+    vertical-align: top;
+  }
+  tr:nth-child(even) td { background: #f8fafc; }
+  .callout {
+    background: #fffbeb;
+    border: 1px solid #fcd34d;
+    border-left: 4px solid #d97706;
+    border-radius: 6px;
+    padding: 8px 11px;
+    margin: 8px 0 10px;
+    font-size: 8.8pt;
+    page-break-inside: avoid;
+  }
+  .callout strong { color: #92400e; }
+  .arch-box {
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 10px;
+    background: #f8fafc;
+    margin: 8px 0 10px;
+    page-break-inside: avoid;
+  }
+  .page-break { page-break-before: always; }
+  .mono { font-family: Consolas, 'Courier New', monospace; }
+  .footer-note {
+    margin-top: 14px;
+    padding-top: 6px;
+    border-top: 1px solid #e2e8f0;
+    font-size: 8pt;
+    color: #64748b;
+    display: flex;
+    justify-content: space-between;
+  }
+</style>
+</head>
+<body>
+
+<div class="cover-banner">
+  <div class="kicker">SimpleTCU 722.6 &middot; Automotive Engineering Specification</div>
+  <h1>W-CAN v1.0 &mdash; Wireless CAN-Style Vehicle Bus</h1>
+  <p class="sub">Decentralized Broadcast Telemetry &amp; Control Protocol over ESP-NOW for ESP32 / ESP32-C3 / ESP32-S3 In-Vehicle Nodes</p>
+  <div class="meta-bar">
+    <span class="meta-pill">Version: 1.0</span>
+    <span class="meta-pill">Radio: ESP-NOW Broadcast</span>
+    <span class="meta-pill">Fixed Wi-Fi Channel: 6</span>
+    <span class="meta-pill">Header: src/WCanProtocol.h</span>
+    <span class="meta-pill">Integrity: Magic 0x5743 + CRC-16/CCITT</span>
+  </div>
+</div>
+
+<h2>1. Architecture &amp; Design Philosophy</h2>
+<p>
+  <strong>W-CAN v1.0</strong> models a classic automotive CAN-bus (such as Mercedes CAN-B / CAN-C) over 2.4 GHz <strong>ESP-NOW Broadcast</strong>.
+  There is <strong>no point-to-point pairing or master bottleneck</strong>: every device broadcasts its own Message IDs to
+  <code>FF:FF:FF:FF:FF:FF</code>, and every other device simply monitors the Message IDs it needs.
+</p>
+<div class="arch-box">
+  <svg width="100%" viewBox="0 0 720 132" xmlns="http://www.w3.org/2000/svg" style="display:block">
+    <rect x="10" y="54" width="700" height="22" rx="11" fill="#1e293b"/>
+    <text x="360" y="69" fill="#f5bd47" font-size="11" font-weight="700" text-anchor="middle" font-family="Segoe UI, Arial">W-CAN v1.0 Broadcast Bus &middot; ESP-NOW Channel 6 &middot; MAC FF:FF:FF:FF:FF:FF &middot; 1&ndash;3 ms Latency</text>
+    <!-- Nodes Top -->
+    <g font-family="Segoe UI, Arial" font-size="9.5" text-anchor="middle">
+      <rect x="20" y="6" width="145" height="36" rx="6" fill="#fff" stroke="#0f172a" stroke-width="1.5"/>
+      <text x="92" y="21" font-weight="700" fill="#0f172a">Node 1: 722.6 TCU</text>
+      <text x="92" y="34" fill="#475569">TX 0x100/0x101 + Phone AP</text>
+      <line x1="92" y1="42" x2="92" y2="54" stroke="#0f172a" stroke-width="1.5"/>
+
+      <rect x="195" y="6" width="150" height="36" rx="6" fill="#fff" stroke="#0f172a" stroke-width="1.5"/>
+      <text x="270" y="21" font-weight="700" fill="#0f172a">Node 2: Steering Wheel</text>
+      <text x="270" y="34" fill="#475569">TX 0x200 &middot; RX 0x100 LEDs</text>
+      <line x1="270" y1="42" x2="270" y2="54" stroke="#0f172a" stroke-width="1.5"/>
+
+      <rect x="375" y="6" width="150" height="36" rx="6" fill="#fff" stroke="#0f172a" stroke-width="1.5"/>
+      <text x="450" y="21" font-weight="700" fill="#0f172a">Node 3: A/C Controller</text>
+      <text x="450" y="34" fill="#475569">TX 0x300 &middot; RX 0x100 WOT/Hot</text>
+      <line x1="450" y1="42" x2="450" y2="54" stroke="#0f172a" stroke-width="1.5"/>
+
+      <rect x="555" y="6" width="145" height="36" rx="6" fill="#fff" stroke="#0f172a" stroke-width="1.5"/>
+      <text x="627" y="21" font-weight="700" fill="#0f172a">Node 4: Rear Lights</text>
+      <text x="627" y="34" fill="#475569">TX 0x400 Brake &middot; RX 0x100 Rev</text>
+      <line x1="627" y1="42" x2="627" y2="54" stroke="#0f172a" stroke-width="1.5"/>
+
+      <!-- Nodes Bottom -->
+      <rect x="115" y="88" width="155" height="36" rx="6" fill="#fff" stroke="#0f172a" stroke-width="1.5"/>
+      <text x="192" y="103" font-weight="700" fill="#0f172a">Node 5: Digital Dash</text>
+      <text x="192" y="116" fill="#475569">Passive Listener (All IDs)</text>
+      <line x1="192" y1="76" x2="192" y2="88" stroke="#0f172a" stroke-width="1.5"/>
+
+      <rect x="295" y="88" width="155" height="36" rx="6" fill="#fff" stroke="#0f172a" stroke-width="1.5"/>
+      <text x="372" y="103" font-weight="700" fill="#0f172a">Node 6: ECU Bridge</text>
+      <text x="372" y="116" fill="#475569">TX 0x500 Boost/Coolant/AFR</text>
+      <line x1="372" y1="76" x2="372" y2="88" stroke="#0f172a" stroke-width="1.5"/>
+
+      <rect x="475" y="88" width="155" height="36" rx="6" fill="#fff" stroke="#0f172a" stroke-width="1.5"/>
+      <text x="552" y="103" font-weight="700" fill="#0f172a">Node 7: Body / Horn Relay</text>
+      <text x="552" y="116" fill="#475569">RX 0x200 Horn (180ms Failsafe)</text>
+      <line x1="552" y1="76" x2="552" y2="88" stroke="#0f172a" stroke-width="1.5"/>
+    </g>
+  </svg>
+</div>
+
+<h2>2. Radio Layer &amp; Wi-Fi AP Coexistence Rules</h2>
+<table>
+  <tr><th>Parameter</th><th>Required Value</th><th>Notes</th></tr>
+  <tr><td>Transport</td><td>ESP-NOW Unencrypted Broadcast</td><td>Peer MAC: <code class="mono">FF:FF:FF:FF:FF:FF</code></td></tr>
+  <tr><td>Wi-Fi Channel</td><td><strong>Channel 6</strong> (<code>WCAN_WIFI_CHANNEL = 6</code>)</td><td>Must match TCU SoftAP (<code>SIMPLETCU</code> @ <code>192.168.4.1</code>). Never call <code>WiFi.scanNetworks()</code> on any node.</td></tr>
+  <tr><td>TCU Radio Mode</td><td><code>WIFI_AP</code> + <code>WIFI_IF_AP</code> peer</td><td>Runs exclusively on Core 0 (0 &mu;s overhead on Core 1 1000 Hz shift physics). Phone Web Studio coexists seamlessly.</td></tr>
+  <tr><td>Slave Node Mode</td><td><code>WIFI_STA</code> + <code>WIFI_IF_STA</code> peer</td><td>Call <code>WiFi.disconnect()</code> then <code>esp_wifi_set_channel(6, WIFI_SECOND_CHAN_NONE)</code> before <code>esp_now_init()</code>.</td></tr>
+  <tr><td>Byte Order</td><td>Little-Endian, packed structs</td><td>Native on ESP32 (Xtensa), ESP32-C3/C6 (RISC-V), and x86/ARM.</td></tr>
+  <tr><td>Max Frame Size</td><td>35 bytes (9 header + 0..24 data + 2 CRC)</td><td>~0.3 ms RF airtime per packet; well inside ESP-NOW's 250-byte limit.</td></tr>
+</table>
+
+<h2>3. Wire Frame Format (<code>WCanFrame</code>)</h2>
+<table>
+  <tr><th>Offset</th><th>Size</th><th>Field</th><th>Type</th><th>Description</th></tr>
+  <tr><td class="mono">0</td><td>2 B</td><td><code>magic</code></td><td><code>uint16_t</code></td><td>Must equal <code>0x5743</code> (<code>'W','C'</code> little-endian: <code>0x43, 0x57</code>). Rejects non-W-CAN traffic.</td></tr>
+  <tr><td class="mono">2</td><td>1 B</td><td><code>version</code></td><td><code>uint8_t</code></td><td>Protocol version = <code>1</code>. Drop frame if mismatch.</td></tr>
+  <tr><td class="mono">3</td><td>2 B</td><td><code>msg_id</code></td><td><code>uint16_t</code></td><td>CAN-style Message ID (e.g. <code>0x0100</code>, <code>0x0200</code>).</td></tr>
+  <tr><td class="mono">5</td><td>1 B</td><td><code>src_node</code></td><td><code>uint8_t</code></td><td>Sender Node ID (<code>1..7</code>). Receivers ignore frames where <code>src_node == self</code>.</td></tr>
+  <tr><td class="mono">6</td><td>2 B</td><td><code>seq</code></td><td><code>uint16_t</code></td><td>Per-node rolling counter. Identical <code>seq</code> in a 3&times; burst is deduplicated by receivers.</td></tr>
+  <tr><td class="mono">8</td><td>1 B</td><td><code>len</code></td><td><code>uint8_t</code></td><td>Payload length in bytes (<code>0..24</code>). Total wire length MUST equal <code>9 + len + 2</code>.</td></tr>
+  <tr><td class="mono">9</td><td><code>len</code> B</td><td><code>data[]</code></td><td><code>uint8_t[]</code></td><td>Typed packed payload defined by <code>msg_id</code>.</td></tr>
+  <tr><td class="mono">9+len</td><td>2 B</td><td><code>crc16</code></td><td><code>uint16_t</code></td><td>CRC-16/CCITT-FALSE (poly <code>0x1021</code>, init <code>0xFFFF</code>, no reflect, no XOR) over bytes <code>[0 .. 9+len-1]</code>.</td></tr>
+</table>
+
+<h2>4. Node ID Registry &amp; Message ID Allocation</h2>
+<table>
+  <tr><th>Node ID</th><th>Enum Name</th><th>Device Role</th><th>Publishes</th><th>Typical Subscriptions</th></tr>
+  <tr><td class="mono">1</td><td><code>WCAN_NODE_TCU</code></td><td>722.6 SimpleTCU + Wi-Fi AP</td><td><code>0x100</code>, <code>0x101</code></td><td><code>0x200</code> (Paddles/Mode), <code>0x400</code> (Brake)</td></tr>
+  <tr><td class="mono">2</td><td><code>WCAN_NODE_STEERING</code></td><td>Steering Wheel (ESP32-C3)</td><td><code>0x200</code></td><td><code>0x100</code> (Gear, Mode, Shift Lights)</td></tr>
+  <tr><td class="mono">3</td><td><code>WCAN_NODE_AC</code></td><td>A/C &amp; Cooling Fan Module</td><td><code>0x300</code></td><td><code>0x100</code> (WOT Cutoff, ATF Hot Fan)</td></tr>
+  <tr><td class="mono">4</td><td><code>WCAN_NODE_REAR_LIGHTS</code></td><td>Intelligent Rear Light Cluster</td><td><code>0x400</code></td><td><code>0x100</code> (Reverse Flag, Gear/Stage)</td></tr>
+  <tr><td class="mono">5</td><td><code>WCAN_NODE_DASH</code></td><td>Digital Gauge / OLED Cluster</td><td>&mdash;</td><td>All IDs (Passive Monitor)</td></tr>
+  <tr><td class="mono">6</td><td><code>WCAN_NODE_ECU_BRIDGE</code></td><td>Engine ECU / Sensor Bridge</td><td><code>0x500</code></td><td><code>0x100</code></td></tr>
+  <tr><td class="mono">7</td><td><code>WCAN_NODE_BODY_RELAY</code></td><td>Dash / Column Horn &amp; Aux Relay</td><td>&mdash;</td><td><code>0x200</code> (Horn w/ 180 ms dead-man)</td></tr>
+</table>
+
+<div class="page-break"></div>
+
+<h2>5. Detailed Message Payload Specifications</h2>
+
+<h3>5.1 <code>0x100</code> &mdash; <code>TCU_DRIVE</code> (16 bytes &middot; 20 Hz + Immediate on Gear/Range Change)</h3>
+<table>
+  <tr><th>Offset</th><th>Type</th><th>Field</th><th>Scale / Values</th></tr>
+  <tr><td class="mono">0</td><td><code>uint8_t</code></td><td><code>range</code></td><td><code>0</code>=P/N, <code>1</code>=DRIVE, <code>2</code>=REVERSE</td></tr>
+  <tr><td class="mono">1</td><td><code>uint8_t</code></td><td><code>gear</code></td><td><code>0</code>=P/N/R, <code>1..5</code>=Forward Gear</td></tr>
+  <tr><td class="mono">2</td><td><code>uint8_t</code></td><td><code>target_gear</code></td><td><code>1..5</code> during active shift</td></tr>
+  <tr><td class="mono">3</td><td><code>uint8_t</code></td><td><code>stage</code></td><td><code>0</code>=IDLE, <code>1</code>=BLEED, <code>2</code>=FILL, <code>3</code>=OVERLAP, <code>4</code>=FINISH</td></tr>
+  <tr><td class="mono">4</td><td><code>uint8_t</code></td><td><code>drive_mode</code></td><td><code>0</code>=M (Manual), <code>1</code>=C (Comfort), <code>2</code>=S (Standard), <code>3</code>=A (Agility)</td></tr>
+  <tr><td class="mono">5</td><td><code>uint8_t</code></td><td><code>tps_pct</code></td><td><code>0..100</code>% (Live TPS or Accel-Inferred effective load)</td></tr>
+  <tr><td class="mono">6</td><td><code>int8_t</code></td><td><code>atf_temp_c</code></td><td><code>-20..125</code> &deg;C</td></tr>
+  <tr><td class="mono">7</td><td><code>uint8_t</code></td><td><code>tcc_pct</code></td><td><code>0..100</code>% TCC lockup solenoid duty</td></tr>
+  <tr><td class="mono">8</td><td><code>uint16_t</code></td><td><code>eng_rpm</code></td><td>Engine speed (RPM)</td></tr>
+  <tr><td class="mono">10</td><td><code>uint16_t</code></td><td><code>turb_rpm</code></td><td>Input / turbine speed (RPM)</td></tr>
+  <tr><td class="mono">12</td><td><code>uint16_t</code></td><td><code>out_rpm</code></td><td>Effective output shaft speed (HW VSS or Virtual N2/N3)</td></tr>
+  <tr><td class="mono">14</td><td><code>uint8_t</code></td><td><code>shift_light_pct</code></td><td><code>0..100</code>% progressive motorsport shift-light fill</td></tr>
+  <tr><td class="mono">15</td><td><code>uint8_t</code></td><td><code>flags</code></td><td>b0=REVERSE, b1=SHIFTING, b2=REDLINE, b3=SLIP_WARN, b4=BENCH, b5=WOT_CUT (&ge;85% TPS), b6=ATF_HOT (&ge;108&deg;C), b7=TCC_LOCKED</td></tr>
+</table>
+
+<h3>5.2 <code>0x101</code> &mdash; <code>TCU_DIAG</code> (12 bytes &middot; 2 Hz)</h3>
+<table>
+  <tr><th>Offset</th><th>Type</th><th>Field</th><th>Scale / Values</th></tr>
+  <tr><td class="mono">0</td><td><code>int8_t</code></td><td><code>tcu_temp_c</code></td><td>ESP32 internal die temp (&deg;C)</td></tr>
+  <tr><td class="mono">1</td><td><code>uint8_t</code></td><td><code>last_grade</code></td><td><code>0</code>=NONE, <code>1</code>=SPORTY, <code>2</code>=FLARE, <code>3</code>=LAZY, <code>4</code>=BIND, <code>5</code>=HARSH</td></tr>
+  <tr><td class="mono">2</td><td><code>uint8_t</code></td><td><code>tcc_state</code></td><td><code>0</code>=OFF, <code>1</code>=OPEN_LOOP, <code>2</code>=CLOSED_SLIP, <code>3</code>=GLAZE_GUARD</td></tr>
+  <tr><td class="mono">3</td><td><code>uint8_t</code></td><td><code>eff_sport_pct</code></td><td>Dynamic sportiness index (<code>0..100</code>%)</td></tr>
+  <tr><td class="mono">4</td><td><code>uint16_t</code></td><td><code>last_shift_ms</code></td><td>Last completed shift duration (ms)</td></tr>
+  <tr><td class="mono">6</td><td><code>int16_t</code></td><td><code>conv_slip_rpm</code></td><td>Live converter slip (<code>engine_rpm - turbine_rpm</code>)</td></tr>
+  <tr><td class="mono">8</td><td><code>uint16_t</code></td><td><code>adapt_count</code></td><td>Total shift adaptive trims</td></tr>
+  <tr><td class="mono">10</td><td><code>uint16_t</code></td><td><code>tcc_adapt_count</code></td><td>Total TCC torque-learning trims</td></tr>
+</table>
+
+<h3>5.3 <code>0x200</code> &mdash; <code>SW_CTRL</code> (8 bytes &middot; Instant 3&times; Burst on Press + 25 ms While Held + 4 Hz Heartbeat)</h3>
+<table>
+  <tr><th>Offset</th><th>Type</th><th>Field</th><th>Scale / Values</th></tr>
+  <tr><td class="mono">0</td><td><code>uint16_t</code></td><td><code>btn_state</code></td><td>Live held bitmask: b0=UP, b1=DOWN, b2=MODE, b3=HORN, b4..b7=AUX1..4</td></tr>
+  <tr><td class="mono">2</td><td><code>uint16_t</code></td><td><code>btn_edges</code></td><td>Rising-edge presses for this <code>seq</code> (receivers MUST dedupe via <code>frame.seq</code>)</td></tr>
+  <tr><td class="mono">4</td><td><code>uint16_t</code></td><td><code>wheel_mv</code></td><td>Steering-wheel supply voltage (mV, e.g. 3300)</td></tr>
+  <tr><td class="mono">6</td><td><code>uint16_t</code></td><td><code>reserved</code></td><td>Set to <code>0</code> (reserved for rotary dial / analog thumbwheel)</td></tr>
+</table>
+
+<h3>5.4 <code>0x300</code> <code>AC_STATUS</code> (6 B), <code>0x400</code> <code>REAR_BODY</code> (4 B), <code>0x500</code> <code>ENG_EXT</code> (10 B)</h3>
+<table>
+  <tr><th>Msg ID</th><th>Struct</th><th>Fields (Byte Order)</th></tr>
+  <tr><td class="mono">0x300</td><td><code>WCanAcStatus</code></td><td><code>ac_flags</code>(u8: b0=REQ, b1=COMP_ON, b2=AUX_FAN), <code>fan_pct</code>(u8), <code>cabin_temp_c</code>(i8), <code>evap_temp_c</code>(i8), <code>reserved</code>(u16)</td></tr>
+  <tr><td class="mono">0x400</td><td><code>WCanRearBody</code></td><td><code>flags</code>(u8: b0=BRAKE_SW, b1=REV_ON, b2=TAIL_ON, b3=TURN_L, b4=TURN_R, b5=TRUNK), <code>lamp_fault_mask</code>(u8), <code>reserved</code>(u16)</td></tr>
+  <tr><td class="mono">0x500</td><td><code>WCanEngExt</code></td><td><code>coolant_c</code>(i8), <code>oil_psi</code>(u8), <code>map_kpa_x10</code>(u16), <code>afr_x100</code>(u16), <code>batt_mv</code>(u16), <code>reserved</code>(u16)</td></tr>
+</table>
+
+<h2>6. Reliability, Deduplication &amp; Failsafe Rules</h2>
+<ul>
+  <li><strong>3&times; Event Burst + Sequence Deduplication:</strong> Momentary edge events (<code>PADDLE_UP</code>, <code>PADDLE_DOWN</code>, <code>MODE</code>) are transmitted <strong>3 times at 0 / 5 / 10 ms</strong> with the <em>same</em> <code>frame.seq</code>. Receivers trigger edges only when <code>frame.seq != last_seq</code>, guaranteeing ~99.99% delivery with zero double-shifts.</li>
+  <li><strong>180 ms Dead-Man Failsafe on Held Outputs:</strong> While any momentary button (especially <code>HORN</code> or 1.2 s <code>UP</code> hold) is pressed, the sender streams at <strong>25 ms (40 Hz)</strong>. Any receiver driving a physical output (horn relay, etc.) MUST turn the output OFF if no valid frame arrives for <code>&gt; 180 ms</code>.</li>
+  <li><strong>1500 ms Node Offline Timeout:</strong> Every node transmits a heartbeat at &ge;2&ndash;4 Hz. Listeners mark a node <code>OFFLINE</code> and clear its state after <code>1500 ms</code> of silence &mdash; unplugging or removing any node never disrupts the vehicle.</li>
+</ul>
+
+<div class="callout">
+  <strong>2-Wire Classic Mercedes Steering Clockspring Guide (Power + Horn + Paddles):</strong><br>
+  Option A (Cleanest): Rewire the 2 column slip-ring wires as fused <strong>Ignition +12V &amp; GND</strong> into a compact 12V&rarr;3.3V buck converter powering an <strong>ESP32-C3 SuperMini</strong> inside the wheel. Wire Up/Down paddles, Mode button, and the Horn pad to C3 GPIOs; a dash-side relay node listens to <code>0x200</code> bit 3 (<code>WCAN_SW_HORN</code>) with the mandatory 180 ms dead-man cutoff.<br>
+  Option B (Hardwired Horn Backup): Keep the factory horn wire functional and feed the wheel ESP32 via a Schottky diode + 2200 &mu;F holdup capacitor (or small LiFePO4 cell) so a 1&ndash;2 s horn press never browns out the ESP32.
+</div>
+
+<h2>7. Minimal ESP32 Node Quickstart (Copy <code>src/WCanProtocol.h</code>)</h2>
+<pre>#include &lt;WiFi.h&gt;
+#include &lt;esp_now.h&gt;
+#include &lt;esp_wifi.h&gt;
+#include "WCanProtocol.h"
+
+void onRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
+    WCanFrame f;
+    if (!wcanUnpack(data, len, f)) return; // Validates Magic + Version + Length + CRC16
+    if (f.msg_id == WCAN_MSG_TCU_DRIVE &amp;&amp; f.len &gt;= sizeof(WCanTcuDrive)) {
+        WCanTcuDrive tcu; memcpy(&amp;tcu, f.data, sizeof(tcu));
+        bool reverse_lamps = (tcu.flags &amp; WCAN_TCU_FLAG_REVERSE) != 0;
+        bool ac_wot_cutoff = (tcu.flags &amp; WCAN_TCU_FLAG_WOT_CUT) != 0;
+    }
+}
+
+void setup() {
+    WiFi.mode(WIFI_STA); WiFi.disconnect();
+    esp_wifi_set_channel(WCAN_WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE); // Fixed Ch 6!
+    esp_now_init();
+    esp_now_register_recv_cb(onRecv);
+    esp_now_peer_info_t p = {}; memcpy(p.peer_addr, WCAN_BCAST_MAC, 6);
+    p.channel = WCAN_WIFI_CHANNEL; p.ifidx = WIFI_IF_STA;
+    esp_now_add_peer(&amp;p);
+}</pre>
+
+<div class="footer-note">
+  <span>SimpleTCU 722.6 Project &mdash; W-CAN v1.0 Protocol Specification</span>
+  <span>Reference Header: src/WCanProtocol.h &middot; Starter Sketch: extras/wcan_steering_node/</span>
+</div>
+</body>
+</html>

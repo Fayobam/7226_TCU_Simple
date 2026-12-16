@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>722.6 TCU Studio</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Bespoke machined carbon-weave & warm tungsten ambient stage -->
+  <div class="ambient" aria-hidden="true">
+    <div class="carbon-weave"></div>
+    <div class="orb orb-a"></div>
+    <div class="orb orb-b"></div>
+    <div class="orb orb-c"></div>
+  </div>
+
+  <header class="topbar glass">
+    <div class="brand">
+      <div class="logo-ring" aria-hidden="true">
+        <span class="ring-inner"><span class="dot" id="wsDot"></span></span>
+      </div>
+      <div>
+        <div class="title">722.6 <span class="accent">NAG1</span> CHRONO STUDIO</div>
+        <div class="sub" id="wsText">Connecting to TCU&hellip;</div>
+      </div>
+    </div>
+    <div class="meta">
+      <span class="pill" id="atfPill">ATF --.-&deg;C</span>
+      <span class="pill" id="tcuPill">TCU --.-&deg;C</span>
+      <span class="pill" id="tpsPill">TPS --%</span>
+      <span class="pill" id="loopPill">Loop --us</span>
+      <span class="pill danger-pill" id="benchPill" hidden>BENCH OVERRIDE</span>
+    </div>
+  </header>
+
+  <nav class="tabs glass-nav" aria-label="Studio Sections">
+    <button class="tab active" data-tab="live"><span class="tab-dot"></span>Cockpit</button>
+    <button class="tab" data-tab="auto"><span class="tab-dot"></span>Smart Auto</button>
+    <button class="tab" data-tab="maps"><span class="tab-dot"></span>8&times;8 Maps</button>
+    <button class="tab" data-tab="tune"><span class="tab-dot"></span>Calibration</button>
+    <button class="tab" data-tab="bench"><span class="tab-dot"></span>Bench</button>
+  </nav>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <main>
+    <!-- ===================== COCKPIT TAB ===================== -->
+    <section id="tab-live" class="panel active">
+      <!-- AMG / Rand Ash M · C · S · A Console Profile Selector & Sensor Tier Bar -->
+      <div class="card glass mode-strip-card">
+        <div class="mode-strip-left">
+          <div class="seg-ctrl prof-seg" id="cockpitModeSeg" role="group" aria-label="Driving Profile">
+            <button class="seg p-m active" data-set-mode="0" type="button" title="Manual — Pure paddle control"><b>M</b><span>Manual</span></button>
+            <button class="seg p-c" data-set-mode="1" type="button" title="Comfort — 2nd-gear velvet launch, early shifts, -3% plush SPC"><b>C</b><span>Comfort</span></button>
+            <button class="seg p-s" data-set-mode="2" type="button" title="Standard — 1st launch, 1:1 learned curves & maps"><b>S</b><span>Standard</span></button>
+            <button class="seg p-a" data-set-mode="3" type="button" title="Agility — Eager sport curves, +4% SPC/MPC, 0.72x rapid overlap, 2nd+ TCC"><b>A</b><span>Agility</span></button>
+          </div>
+          <button class="btn sm teach-btn" id="btnCockpitTeach" type="button" title="Shadow-learn your manual paddle shift points into Smart Auto curves">
+            &#9673; Teach <span id="teachCntLbl">(0)</span>
+          </button>
+        </div>
+        <div class="mode-strip-right">
+          <span class="badge ok" id="vssTierBadge">SPEED: HW VSS</span>
+          <span class="badge ok" id="loadTierBadge">LOAD: LIVE TPS</span>
+          <span class="badge muted" id="sportBadge">SPORT 25%</span>
+          <span class="badge warn" id="autoStateBadge" hidden>OVERRIDE</span>
+        </div>
+      </div>
+
+      <div class="cockpit-grid">
+        <!-- VDO / Affalterbach Machined Chronometer Tachometer -->
+        <div class="card glass hero-card tach-card">
+          <!-- 12-LED Progressive Motorsport Shift-Light Strip -->
+          <div class="shift-lights" id="shiftLights" aria-hidden="true">
+            <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+          </div>
+
+          <svg class="tach-svg" viewBox="0 0 280 252" aria-label="RPM and Gear Chronometer">
+            <defs>
+              <linearGradient id="gEng" x1="0%" y1="100%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#e4e0d6"/>
+                <stop offset="52%" stop-color="#f0b23a"/>
+                <stop offset="82%" stop-color="#e56b24"/>
+                <stop offset="100%" stop-color="#df3426"/>
+              </linearGradient>
+              <linearGradient id="gTurb" x1="0%" y1="100%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#53616e"/>
+                <stop offset="55%" stop-color="#2f9e66"/>
+                <stop offset="100%" stop-color="#6ce0a3"/>
+              </linearGradient>
+              <linearGradient id="bezelOuter" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="rgba(255,255,255,0.34)"/>
+                <stop offset="45%" stop-color="rgba(255,255,255,0.05)"/>
+                <stop offset="100%" stop-color="rgba(240,178,58,0.28)"/>
+              </linearGradient>
+              <radialGradient id="dialFace" cx="50%" cy="46%" r="54%">
+                <stop offset="0%" stop-color="#191c22"/>
+                <stop offset="68%" stop-color="#0e1014"/>
+                <stop offset="100%" stop-color="#07080b"/>
+              </radialGradient>
+              <linearGradient id="needleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="rgba(245,193,93,0.15)"/>
+                <stop offset="100%" stop-color="#ffcf6b"/>
+              </linearGradient>
+              <filter id="warmGlow">
+                <feGaussianBlur stdDeviation="2.6" result="b"/>
+                <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+              </filter>
+            </defs>
+
+            <!-- Machined titanium bezel & recessed chronometer dial face -->
+            <circle cx="140" cy="136" r="123" fill="url(#dialFace)" stroke="url(#bezelOuter)" stroke-width="1.8"/>
+            <circle cx="140" cy="136" r="118" fill="none" stroke="rgba(255,255,255,0.05)" stroke-width="0.8"/>
+
+            <g id="tachTicks" class="ticks"></g>
+            <g id="tachNums" class="tach-nums"></g>
+
+            <!-- Redline index marker -->
+            <line id="redlineTick" x1="228" y1="186" x2="241" y2="194" stroke="#df3426" stroke-width="2.6" stroke-linecap="round"/>
+
+            <!-- Concentric RPM tracks & live arcs (center 140,136; -210 deg to +30 deg) -->
+            <path id="arcEngBg"  class="arc-bg"  d="M 48.2 189.0 A 106 106 0 1 1 231.8 189.0" fill="none" stroke-width="10.5" stroke-linecap="round"/>
+            <path id="arcEng"    class="arc-fg"  d="M 48.2 189.0 A 106 106 0 1 1 231.8 189.0" fill="none" stroke="url(#gEng)" stroke-width="10.5" stroke-linecap="round" filter="url(#warmGlow)"/>
+            <path id="arcTurbBg" class="arc-bg2" d="M 63.8 180.0 A 88 88 0 1 1 216.2 180.0" fill="none" stroke-width="5" stroke-linecap="round"/>
+            <path id="arcTurb"   class="arc-fg2" d="M 63.8 180.0 A 88 88 0 1 1 216.2 180.0" fill="none" stroke="url(#gTurb)" stroke-width="5" stroke-linecap="round"/>
+
+            <!-- Tapered chronometer needle (rotated smoothly via JS around 140,136) -->
+            <g id="tachNeedle" transform="rotate(-210 140 136)">
+              <line x1="140" y1="136" x2="244" y2="136" stroke="url(#needleGrad)" stroke-width="2.4" stroke-linecap="round"/>
+              <circle cx="241" cy="136" r="2.3" fill="#fff3d1"/>
+            </g>
+
+            <!-- Center machined gear window -->
+            <circle cx="140" cy="136" r="58" fill="rgba(9,10,13,0.86)" stroke="rgba(255,255,255,0.09)" stroke-width="1"/>
+            <text x="140" y="96" text-anchor="middle" class="svg-lbl">GEAR &middot; &times;1000</text>
+            <text x="140" y="150" text-anchor="middle" class="svg-gear" id="gearVal">P/N</text>
+            <text x="140" y="175" text-anchor="middle" class="svg-rpm" id="svgEngTxt">0 RPM</text>
+            <text x="140" y="208" text-anchor="middle" class="svg-sub" id="svgTurbTxt">TURB 0 &middot; OUT 0</text>
+          </svg>
+
+          <!-- Mercedes / AMG Illuminated Selector Gate Strip -->
+          <div class="gate-strip" id="gateStrip" aria-label="Selector Gate">
+            <span data-g="PN" class="on">P/N</span>
+            <span data-g="R">R</span>
+            <span data-g="1">1</span>
+            <span data-g="2">2</span>
+            <span data-g="3">3</span>
+            <span data-g="4">4</span>
+            <span data-g="5">5</span>
+          </div>
+
+          <div class="stage-strip">
+            <span class="st-led" id="st1">BLEED</span>
+            <span class="st-led" id="st2">FILL</span>
+            <span class="st-led" id="st3">OVERLAP</span>
+            <span class="st-led" id="st4">FINISH</span>
+          </div>
+          <div class="prog-wrap"><div class="prog-bar" id="progBar"></div></div>
+          <div class="gear-badges">
+            <span class="badge" id="rangeBadge">P/N</span>
+            <span class="badge muted" id="confBadge">ESTIMATED</span>
+            <span class="badge" id="ratioBadge">RATIO 0.000</span>
+          </div>
+          <div class="shift-pad">
+            <button class="btn pad-btn" id="btnShiftDown" title="Command Downshift">&#9664; DOWN</button>
+            <button class="btn pad-btn up" id="btnShiftUp" title="Command Upshift">UP &#9654;</button>
+          </div>
+        </div>
+
+        <!-- Live Oscilloscope + OFGear Shift Rater -->
+        <div class="col-stack">
+          <div class="card glass hero-card scope-card">
+            <div class="card-head">
+              <div class="scope-title-row">
+                <h3>Pit-Wall Telemetry Scope</h3>
+                <span class="badge ok" id="scopeModeBadge">LIVE 20Hz</span>
+              </div>
+              <div class="scope-ctrls">
+                <button class="btn sm" id="btnScopePause" title="Pause / Resume live scrolling">&#9208; Pause</button>
+                <button class="btn sm trig-btn on" id="btnScopeTrig" title="Auto-capture & zoom 200 Hz trace after each shift">&#9889; 200Hz Trig</button>
+                <button class="btn sm" id="btnExportCsv" title="Download rolling drive CSV datalog">&#8681; Drive CSV</button>
+              </div>
+            </div>
+            <div class="legend" id="scopeLegend">
+              <button class="leg-btn on" data-trace="eng"><i class="sw c-ivory"></i>ENG</button>
+              <button class="leg-btn on" data-trace="turb"><i class="sw c-sage"></i>TURB</button>
+              <button class="leg-btn on" data-trace="n2"><i class="sw c-n2"></i>N2</button>
+              <button class="leg-btn on" data-trace="n3"><i class="sw c-n3"></i>N3</button>
+              <button class="leg-btn on" data-trace="out"><i class="sw c-steel"></i>OUT</button>
+              <button class="leg-btn on" data-trace="tps"><i class="sw c-amber"></i>TPS</button>
+              <button class="leg-btn on" data-trace="spc"><i class="sw c-red"></i>SPC</button>
+              <button class="leg-btn" data-trace="mpc"><i class="sw c-copper"></i>MPC</button>
+              <button class="leg-btn" data-trace="tcc"><i class="sw c-olive"></i>TCC</button>
+            </div>
+            <canvas id="scopeCanvas" width="640" height="206"></canvas>
+            <div class="scrub-hud" id="scrubHud">Hover or drag across paused / 200Hz waveform to inspect exact 5 ms telemetry</div>
+          </div>
+
+          <div class="card glass rater-card">
+            <div class="card-head">
+              <div class="scope-title-row">
+                <h3>Shift Quality &amp; Rater</h3>
+                <span class="badge muted" id="raterCellBadge">No shift yet</span>
+                <span class="badge muted" id="gradeBadge">IDLE</span>
+              </div>
+              <button class="btn sm teach-btn" id="btnCockpitAdapt" type="button" title="Bounded Safe-Sporty Shift Auto-Trim [-5%..+12% SPC]">
+                &#9889; Auto-Adapt <span id="adaptCntLbl">(0)</span>
+              </button>
+            </div>
+            <div class="rater-body">
+              <div class="rater-stats">
+                <div class="stat-tile"><span>85% Xfer / Total</span><strong id="vLastMs">-- ms</strong></div>
+                <div class="stat-tile"><span>Peak Flare</span><strong id="vLastFlare">-- RPM</strong></div>
+                <div class="stat-tile"><span>Cell + Trim</span><strong id="vLastCellSpc">--%</strong></div>
+                <div class="stat-tile"><span>Auto Nudge</span><strong id="vLastTo">--</strong></div>
+              </div>
+              <div class="rater-btns">
+                <button class="btn soft-btn" id="btnNudgeSoft" type="button">&minus;2% Softer</button>
+                <button class="btn firm-btn" id="btnNudgeFirm" type="button">+2% Firmer</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Solenoids + Sensors + Slip Diagnostics -->
+      <div class="grid3">
+        <div class="card glass">
+          <h3>Solenoid Output Stage</h3>
+          <div class="meter">
+            <div class="m-head"><span>MPC Line Pressure</span><strong id="vMpc">100%</strong></div>
+            <div class="bar"><div class="fill g-amber" id="bMpc"></div></div>
+          </div>
+          <div class="meter">
+            <div class="m-head"><span>SPC Shift Pressure</span><strong id="vSpc">100%</strong></div>
+            <div class="bar"><div class="fill g-copper" id="bSpc"></div></div>
+          </div>
+          <div class="meter">
+            <div class="m-head"><span>TCC Lockup Clutch</span><strong id="vTcc">0%</strong></div>
+            <div class="bar"><div class="fill g-sage" id="bTcc"></div></div>
+          </div>
+          <div class="sol-row">
+            <span class="sol-pill" id="sY3">Y3 1-2/4-5</span>
+            <span class="sol-pill" id="sY5">Y5 2-3</span>
+            <span class="sol-pill" id="sY4">Y4 3-4</span>
+          </div>
+        </div>
+
+        <div class="card glass">
+          <h3>PCNT Speeds &amp; Inputs</h3>
+          <div class="kv-grid">
+            <div class="kv-s"><span>N2 Drum</span><strong id="vN2">0 RPM</strong></div>
+            <div class="kv-s"><span>N3 Drum</span><strong id="vN3">0 RPM</strong></div>
+            <div class="kv-s"><span>TPS Load</span><strong id="vTps">0.0%</strong></div>
+            <div class="kv-s"><span>ATF Temp</span><strong id="vAtf">40.0&deg;C</strong></div>
+            <div class="kv-s"><span>Range Contact</span><strong id="vAtfCkt">OPEN (P/N)</strong></div>
+            <div class="kv-s"><span>Paddles</span><strong id="vPad">UP:0 DN:0</strong></div>
+          </div>
+        </div>
+
+        <div class="card glass">
+          <div class="card-head">
+            <h3>Slip Monitor <small>(Diag Only)</small></h3>
+            <span class="badge ok" id="slipBadge">OK</span>
+          </div>
+          <div class="kv-grid">
+            <div class="kv-s"><span>Exp. Turbine</span><strong id="vExpTurb">0 RPM</strong></div>
+            <div class="kv-s"><span>Live Slip</span><strong id="vSlip">0 RPM</strong></div>
+            <div class="kv-s"><span>Ratio Err</span><strong id="vRErr">0.000</strong></div>
+            <div class="kv-s"><span>Overrev Blk</span><strong id="vOverrev">0</strong></div>
+            <div class="kv-s"><span>Redline Up</span><strong id="vRedlineUp">0</strong></div>
+            <div class="kv-s"><span>Active Bin</span><strong id="vActiveBin">0% TPS</strong></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Persistent 200 Hz Shift Vault (8-Shift ESP32 Ring + 100-Shift Device Vault) -->
+      <div class="card glass">
+        <div class="card-head">
+          <div class="scope-title-row">
+            <h3>200 Hz Shift Vault <small>(Safe at Idle &middot; Auto-Synced &amp; Saved on Device)</small></h3>
+            <span class="badge ok" id="logPersistBadge">0 / 100 Saved</span>
+          </div>
+          <div class="btn-group">
+            <button class="btn sm pri" id="btnDownloadAllLogs" type="button">Download All Shifts</button>
+            <button class="btn sm" id="btnClearLog" type="button">Clear Vault</button>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table class="log-tbl">
+            <thead>
+              <tr>
+                <th>#</th><th>Shift &amp; Grade</th><th>Xfer / Dur</th><th>Flare</th><th>ATF</th><th>SPC</th><th>200 Hz Actions</th>
+              </tr>
+            </thead>
+            <tbody id="shiftLogBody">
+              <tr><td colspan="7" class="log-empty">No completed shifts in vault yet &mdash; shift gears to capture 200 Hz waveforms.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SMART AUTO & PROFILES ===================== -->
+    <section id="tab-auto" class="panel">
+      <div class="card glass hero-card">
+        <div class="toolbar-top">
+          <div class="mode-strip-left">
+            <div class="seg-ctrl prof-seg" id="autoTabModeSeg" role="group" aria-label="Driving Profile">
+              <button class="seg p-m active" data-set-mode="0" type="button"><b>M</b><span>Manual</span></button>
+              <button class="seg p-c" data-set-mode="1" type="button"><b>C</b><span>Comfort</span></button>
+              <button class="seg p-s" data-set-mode="2" type="button"><b>S</b><span>Standard</span></button>
+              <button class="seg p-a" data-set-mode="3" type="button"><b>A</b><span>Agility</span></button>
+            </div>
+            <label class="chk inline">
+              <input type="checkbox" id="f_auto_learn_en">
+              Teach From Paddles (<strong id="autoLearnedStat">0</strong>)
+            </label>
+          </div>
+          <div class="firm-slider-wrap">
+            <span>Sportiness Bias: <strong id="autoSportLbl">25%</strong></span>
+            <input type="range" id="f_auto_sport_pct" min="0" max="100" value="25">
+          </div>
+        </div>
+        <div class="prof-spec-strip" id="profileSummary">
+          <strong>M &middot; Manual:</strong> Pure paddle control &middot; 1:1 Base SPC/MPC maps &middot; 0.92&times; crisp overlap
+        </div>
+        <div class="toolbar-edit">
+          <div class="auto-override-cfg">
+            <span>Paddle Override Hold (ms, 0 = stay until UP held 1.2s):</span>
+            <input type="number" id="f_auto_override_ms" min="0" max="60000" step="1000" value="10000" style="width:98px">
+          </div>
+          <div class="btn-group">
+            <button class="btn sm sec" id="btnResetAutoCurves" type="button">Reset Curves to Baseline</button>
+            <button class="btn sm pri" id="btnSaveAuto" type="button">Save Auto Schedule to NVS</button>
+          </div>
+        </div>
+        <p class="hint">
+          <strong>Never-Strand Sensor Architecture:</strong> Uses hardware Output Speed &amp; live TPS when wired, and seamlessly falls back to exact internal <strong>N2/N3 virtual driveshaft speed</strong> + <strong>acceleration-inferred load</strong> if unplugged. Hold <strong>UP paddle for 1.2 s</strong> anytime in Auto to cancel temporary manual override.
+        </p>
+      </div>
+
+      <div class="card glass">
+        <div class="card-head">
+          <h3>Live Shift Schedule &amp; Operating Crosshair <small>(Output Shaft RPM vs Effective Load %)</small></h3>
+          <span class="sub">Solid Gold = Upshifts (1&rarr;2 .. 4&rarr;5) &middot; Dashed Emerald = Downshifts (2&rarr;1 .. 5&rarr;4) &middot; Guaranteed &ge;22% Hysteresis</span>
+        </div>
+        <canvas id="autoCurveCanvas" width="960" height="280"></canvas>
+      </div>
+
+      <div class="grid2">
+        <div class="card glass">
+          <div class="card-head">
+            <h3>Upshift Curves (Output RPM)</h3>
+            <span class="sub">~27 out RPM &asymp; 1 km/h on W5A330</span>
+          </div>
+          <div class="table-scroll">
+            <table class="hmap auto-tbl" id="autoUpTable"></table>
+          </div>
+        </div>
+
+        <div class="card glass">
+          <div class="card-head">
+            <h3>Downshift &amp; Kickdown Curves (Output RPM)</h3>
+            <span class="sub">Auto-clamped &le; 78% of upshift (zero hunting)</span>
+          </div>
+          <div class="table-scroll">
+            <table class="hmap auto-tbl" id="autoDnTable"></table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== 8x8 MAPS & 3D SURFACE ===================== -->
+    <section id="tab-maps" class="panel">
+      <div class="card glass hero-card map-toolbar-card">
+        <div class="toolbar-top">
+          <div class="seg-ctrl map-seg">
+            <button class="seg active" data-map="spc" type="button">8&times;8 Shift SPC</button>
+            <button class="seg" data-map="mpc" type="button">5&times;8 Line MPC</button>
+            <button class="seg" data-map="tcc" type="button">4&times;8 TCC Duty</button>
+            <button class="seg" data-map="adapt" type="button">Learned Trims</button>
+          </div>
+          <div class="heat-scale" aria-hidden="true">
+            <span>Soft</span>
+            <i class="heat-bar"></i>
+            <span>Firm</span>
+          </div>
+          <div class="firm-slider-wrap">
+            <span>Firmness Trim: <strong id="trimLbl">0%</strong></span>
+            <input type="range" id="f_firmness_trim" min="-20" max="20" value="0">
+          </div>
+        </div>
+        <div class="toolbar-edit" id="mapEditBar">
+          <div class="mode-strip-left">
+            <button class="btn sm" id="btnMultiSel" type="button" title="Touch-friendly multi-cell tap selector for phones">&#9745; Multi-Tap</button>
+            <span class="sel-info" id="selInfo">Tap or drag cells to select</span>
+          </div>
+          <div class="btn-group">
+            <button class="btn sm" data-delta="-5" type="button">&minus;5</button>
+            <button class="btn sm" data-delta="-2" type="button">&minus;2</button>
+            <button class="btn sm" data-delta="-1" type="button">&minus;1</button>
+            <button class="btn sm" data-delta="1" type="button">+1</button>
+            <button class="btn sm" data-delta="2" type="button">+2</button>
+            <button class="btn sm" data-delta="5" type="button">+5</button>
+            <button class="btn sm sec" id="btnSmoothRow" type="button">Smooth Row</button>
+            <button class="btn sm pri" id="btnSaveMaps" type="button">Save Maps to NVS</button>
+          </div>
+        </div>
+        <div class="toolbar-edit" id="adaptEditBar" hidden>
+          <div class="mode-strip-left">
+            <label class="chk inline">
+              <input type="checkbox" id="f_adapt_enable">
+              Enable Safe-Sporty Auto-Trim (Warm 60&ndash;108&deg;C &middot; Guardrailed [&minus;5%..+12% SPC, &minus;25..+35ms Fill])
+            </label>
+          </div>
+          <div class="btn-group">
+            <button class="btn sm sec" id="btnResetAdapt" type="button">Zero All Trims</button>
+            <button class="btn sm pri" id="btnBakeAdapt" type="button">Bake Trims Into Base Map</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card glass" id="mapSpcWrap">
+        <div class="card-head">
+          <h3>8&times;8 Per-Shift Pressure (SPC %) &amp; Fill Time (ms)</h3>
+          <span class="sub">15% = Softest &rarr; 100% = Firmest &middot; Active learned trims are applied non-destructively on top</span>
+        </div>
+        <div class="table-scroll">
+          <table class="hmap" id="spcTable"></table>
+        </div>
+      </div>
+
+      <div class="card glass" id="mapMpcWrap" hidden>
+        <div class="card-head">
+          <h3>5&times;8 Cruising Line Pressure (MPC %)</h3>
+          <span class="sub">25% = Low Pressure &rarr; 100% = Max Line Pressure (hardware PWM inversion handled automatically)</span>
+        </div>
+        <div class="table-scroll">
+          <table class="hmap" id="mpcTable"></table>
+        </div>
+      </div>
+
+      <div class="card glass" id="mapTccWrap" hidden>
+        <div class="card-head">
+          <h3>4&times;8 Smart TCC Feedforward Duty (%) &middot; Gears 2&ndash;5</h3>
+          <span class="sub">Firm in light-load cruise to save fuel &amp; ATF; tapers off at high TPS so 722.6 converter slips safely under heavy torque</span>
+        </div>
+        <div class="table-scroll">
+          <table class="hmap" id="tccTable"></table>
+        </div>
+      </div>
+
+      <div class="card glass" id="mapAdaptWrap" hidden>
+        <div class="card-head">
+          <h3>8&times;8 Shift Adaptive Trims (&plusmn;% SPC &amp; &plusmn;ms Fill)</h3>
+          <span class="sub">Guardrailed [&minus;5%..+12% SPC, &minus;25..+35ms Fill] &middot; Bake merges permanently into Base SPC</span>
+        </div>
+        <div class="table-scroll">
+          <table class="hmap" id="adaptTable"></table>
+        </div>
+        <div class="tcc-adapt-sec">
+          <div class="card-head" style="margin-top:14px">
+            <h3>4-Zone Temperature-Adaptive Trims <small>(Smoothly Interpolated Across ATF Temp)</small></h3>
+            <span class="sub">Cold (&lt;35&deg;C) &middot; Cool (35&ndash;55&deg;C) &middot; Warm (55&ndash;85&deg;C Ref) &middot; Hot (&gt;85&deg;C)</span>
+          </div>
+          <div class="wiz-grid" id="tempZoneGrid"></div>
+        </div>
+        <div class="tcc-adapt-sec">
+          <div class="card-head" style="margin-top:14px">
+            <h3>4&times;8 TCC Learned Engine-Torque Trims (&plusmn;% Duty)</h3>
+            <div class="btn-group">
+              <button class="btn sm sec" id="btnResetTccAdapt" type="button">Zero TCC Trims</button>
+              <button class="btn sm pri" id="btnBakeTccAdapt" type="button">Bake TCC Into Base</button>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table class="hmap" id="tccAdaptTable"></table>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid2">
+        <!-- Interactive 3D Orbitable Surface Mesh -->
+        <div class="card glass">
+          <div class="card-head">
+            <h3 id="surfTitle">3D Calibration Surface</h3>
+            <span class="sub">Drag to orbit &middot; Double-click to reset view &middot; Amber beacon = live cell</span>
+          </div>
+          <canvas id="surface3d" width="560" height="260"></canvas>
+        </div>
+
+        <!-- 2D Row Slice Plot -->
+        <div class="card glass">
+          <div class="card-head">
+            <h3 id="curveTitle">Selected Row Curve vs TPS</h3>
+            <span class="sub">Dashed amber line tracks live TPS load</span>
+          </div>
+          <canvas id="curveCanvas" width="560" height="260"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CALIBRATION & TCC ===================== -->
+    <section id="tab-tune" class="panel">
+      <div class="grid2">
+        <div class="card glass">
+          <h3>Hardware &amp; Sensors</h3>
+          <div class="form-grid">
+            <label>Transmission Variant
+              <select id="f_trans_variant">
+                <option value="0">W5A330 Small NAG (3.93 / K=1.641)</option>
+                <option value="1">W5A580 Big NAG (3.59 / K=1.630)</option>
+              </select>
+            </label>
+            <label class="chk">
+              <input type="checkbox" id="f_launch_first_en">
+              Auto-pulse Y3 at standstill P/N&rarr;Gear (1st / R1)
+            </label>
+            <label class="chk">
+              <input type="checkbox" id="f_out_speed_en">
+              Enable Output Speed Sensor (GPIO 23 &mdash; uncheck if unconnected)
+            </label>
+            <label>Launch Y3 Pulse (ms)<input type="number" id="f_launch_pulse_ms" min="100" max="800"></label>
+            <label>Output Sensor PPR<input type="number" id="f_out_ppr" min="1" max="200"></label>
+            <label>Engine Tach PPR<input type="number" id="f_eng_ppr" min="1" max="120"></label>
+            <label>TPS Closed (V)<input type="number" step="0.01" id="f_tps_closed_v"></label>
+            <label>TPS WOT (V)<input type="number" step="0.01" id="f_tps_wot_v"></label>
+          </div>
+          <div class="btn-row">
+            <button class="btn sec" id="btnLoadVariant" type="button">Load Selected NAG Baseline</button>
+            <button class="btn sec" id="btnCalClosed">Capture TPS Closed (<span id="liveTpsV1">0.00V</span>)</button>
+            <button class="btn sec" id="btnCalWot">Capture TPS WOT (<span id="liveTpsV2">0.00V</span>)</button>
+          </div>
+        </div>
+
+        <div class="card glass">
+          <div class="card-head">
+            <h3>Smart Micro-Slip TCC &amp; Torque Learn</h3>
+            <div class="gate-pills">
+              <span class="gpill" id="gGear">GEAR</span>
+              <span class="gpill" id="gRpm">RPM</span>
+              <span class="gpill" id="gTps">TPS</span>
+              <span class="gpill" id="gTemp">TEMP</span>
+            </div>
+          </div>
+          <div class="kv-grid" style="margin-bottom:10px">
+            <div class="kv-s"><span>TCC Mode</span><strong id="vTccMode">UNLOCKED</strong></div>
+            <div class="kv-s"><span>Actual / Target Slip</span><strong id="vTccSlipPair">-- / 28 RPM</strong></div>
+            <div class="kv-s"><span>Live PI Trim</span><strong id="vTccPi">0%</strong></div>
+            <div class="kv-s"><span>Torque Learned</span><strong id="vTccLearnCnt">0 cells</strong></div>
+          </div>
+          <div class="form-grid">
+            <label class="chk">
+              <input type="checkbox" id="f_tcc_enable">
+              Enable Smart Micro-Slip TCC
+            </label>
+            <label class="chk">
+              <input type="checkbox" id="f_tcc_learn_en">
+              Auto-Learn Engine Torque Into TCC Map (Requires Engine RPM)
+            </label>
+            <label class="chk">
+              <input type="checkbox" id="f_tcc_fast_relock_en">
+              Fast Post-Shift TCC Re-Lock (Pre-fill to Kiss % &amp; 2&times; ramp when N2=N3)
+            </label>
+            <label>Min Gear (1-5)<input type="number" id="f_tcc_min_gear" min="1" max="5"></label>
+            <label>Min Output RPM<input type="number" id="f_tcc_min_out_rpm" min="300" max="6000"></label>
+            <label>Min TPS (%)<input type="number" id="f_tcc_min_tps" min="0" max="90"></label>
+            <label>Max TPS (%)<input type="number" id="f_tcc_max_tps" min="5" max="100"></label>
+            <label>Min ATF Temp (&deg;C)<input type="number" id="f_tcc_min_temp_c" min="-10" max="110"></label>
+            <label>Max TCC Duty (%)<input type="number" id="f_tcc_max_pct" min="10" max="100"></label>
+            <label>Engage Ramp (%/s)<input type="number" id="f_tcc_ramp_pct_s" min="10" max="200"></label>
+            <label>TCC Kiss Point (%)<input type="number" id="f_tcc_bite_pct" min="15" max="55"></label>
+          </div>
+          <div style="margin-top:12px">
+            <span class="sub" style="display:block;margin-bottom:6px"><strong>Target Converter Slip Curve (RPM vs TPS):</strong> Tight in cruise (20&ndash;28 RPM) &rarr; looser under load to protect 722.6 lining</span>
+            <div class="table-scroll">
+              <table class="hmap auto-tbl" id="tccSlipTable"></table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card glass">
+          <h3>Garage Engagement &amp; Shift Phase</h3>
+          <div class="form-grid">
+            <label>P/N &amp; Garage Start MPC (%)<input type="number" id="f_mpc_pn_pct" min="20" max="100"></label>
+            <label>P/N Standby SPC (%)<input type="number" id="f_spc_pn_pct" min="20" max="100"></label>
+            <label>Bleed Prep SPC (%)<input type="number" id="f_bleed_spc_pct" min="5" max="80"></label>
+            <label>Base Fill SPC (%)<input type="number" id="f_fill_spc_pct" min="10" max="95"></label>
+            <label>Overlap Ramp Span (&plusmn;%)<input type="number" id="f_overlap_ramp_span" min="0" max="40"></label>
+            <label>Overlap Ramp Time (ms)<input type="number" id="f_overlap_ramp_ms" min="100" max="1500"></label>
+            <label>Shift Timeout Warm (ms)<input type="number" id="f_shift_timeout_ms" min="300" max="2500"></label>
+            <label>Open-Loop Overlap Floor (ms)<input type="number" id="f_open_loop_overlap_ms" min="200" max="1500"></label>
+            <label>Max-Pressure Latch Hold (ms)<input type="number" id="f_lock_hold_ms" min="0" max="600"></label>
+          </div>
+          <p class="hint">
+            Standstill P/N&rarr;Gear ramps MPC smoothly over <strong>500 ms</strong>; rolling N&rarr;D automatically blocks 1st-gear Y3 slam and catches back to cruise gear.
+          </p>
+        </div>
+
+        <div class="card glass">
+          <h3>Shift Solenoid Drive (Y3 / Y5 / Y4)</h3>
+          <div class="form-grid">
+            <label>Kick Duty (%)<input type="number" id="f_sol_kick_pct" min="50" max="100"></label>
+            <label>Kick Duration (ms)<input type="number" id="f_sol_kick_ms" min="20" max="500"></label>
+            <label>Hold Duty (%)<input type="number" id="f_sol_hold_pct" min="25" max="100"></label>
+          </div>
+          <p class="hint">
+            Controls the 1 kHz kick-and-hold PWM for the 4 &Omega; on/off shift valves (applies to both driving shifts and Bench Mode). Higher hold % increases valve clamping force; lower % reduces coil heat.
+          </p>
+        </div>
+
+        <div class="card glass">
+          <h3>Overrev &amp; Redline Protection</h3>
+          <div class="form-grid">
+            <label>Downshift Max RPM (Money-Shift Guard)<input type="number" id="f_downshift_max_rpm" min="2500" max="8000"></label>
+            <label>Redline Auto-Upshift RPM<input type="number" id="f_redline_rpm" min="3000" max="8500"></label>
+            <label>Redline Hold Timeout (ms, 0=Off)<input type="number" id="f_redline_hold_ms" min="0" max="5000"></label>
+          </div>
+          <p class="hint">
+            <strong>OFGear Tuning Rule:</strong> Calibrate TPS and warm ATF to 70&ndash;85&deg;C first. Adjust
+            cells in <strong>&plusmn;2%</strong> steps. Slightly firm shifts protect clutch packs better than soft slipping shifts.
+          </p>
+        </div>
+      </div>
+
+      <div class="card glass" id="wizCard" style="margin-top:14px">
+        <div class="card-head">
+          <h3>Guided Kiss-Point &amp; Fill-Time Learn Wizard</h3>
+          <span class="badge muted" id="wizStatusPill">IDLE</span>
+        </div>
+        <p class="hint" style="margin-top:0">
+          <strong>Clutch Learn:</strong> Drive calmly with warm ATF (&ge;60&deg;C) &mdash; measures exact 200 Hz bite SPC% and piston fill delay on 1&harr;2 / 4&harr;5 via N3/N2 (all 8 shifts with VSS).
+          <strong>TCC Kiss Sweep:</strong> Cruise steady in 3rd+ with Engine RPM wired to measure exact TCC touch point.
+        </p>
+        <div class="btn-row">
+          <button class="btn pri" id="btnWizClutch" type="button">Start Clutch Learn</button>
+          <button class="btn sec" id="btnWizTcc" type="button">Sweep TCC Kiss</button>
+          <button class="btn pri" id="btnWizApply" type="button">Apply Learned &amp; Save</button>
+          <button class="btn sec" id="btnWizStop" type="button">Pause</button>
+          <button class="btn danger" id="btnWizReset" type="button">Clear</button>
+        </div>
+        <div class="wiz-grid" id="wizShiftGrid"></div>
+      </div>
+
+      <div class="action-bar">
+        <button class="btn pri" id="btnSave">Save All Settings &amp; Maps to NVS</button>
+        <button class="btn" id="btnExportTune">&#8681; Export Tune JSON</button>
+        <button class="btn" id="btnImportTune">&#8679; Import Tune JSON</button>
+        <input type="file" id="importFile" accept=".json,application/json" hidden>
+        <button class="btn danger" id="btnReset">Reset All to Defaults</button>
+      </div>
+    </section>
+
+    <!-- ===================== BENCH TEST ===================== -->
+    <section id="tab-bench" class="panel">
+      <div class="card glass hero-card">
+        <div class="card-head">
+          <h3>Standstill Hardware Bench Override</h3>
+          <label class="chk inline">
+            <input type="checkbox" id="benchActive">
+            Enable Bench Mode
+          </label>
+        </div>
+        <p class="hint">
+          Interlocked to standstill only (<strong>Engine &lt; 50 RPM &amp; Output &lt; 50 RPM</strong>).
+          All sliders use <strong>normal pressure logic</strong> (0% = Min Pressure, 100% = Max Pressure); the firmware converts MPC/SPC to inverted solenoid PWM automatically.
+        </p>
+
+        <div class="slider-row">
+          <label>MPC Line Pressure: <strong id="bMpcLbl">100% (Pin PWM 0%)</strong></label>
+          <input type="range" id="benchMpc" min="0" max="100" value="100">
+        </div>
+        <div class="slider-row">
+          <label>SPC Shift Pressure: <strong id="bSpcLbl">100% (Pin PWM 0%)</strong></label>
+          <input type="range" id="benchSpc" min="0" max="100" value="100">
+        </div>
+        <div class="slider-row">
+          <label>TCC Lockup Pressure: <strong id="bTccLbl">0% (Pin PWM 0%)</strong></label>
+          <input type="range" id="benchTcc" min="0" max="100" value="0">
+        </div>
+
+        <div class="btn-row sol-hold-row">
+          <button class="btn sec sol-btn" data-sol="1" type="button">Y3 (1-2 / 4-5)</button>
+          <button class="btn sec sol-btn" data-sol="2" type="button">Y5 (2-3)</button>
+          <button class="btn sec sol-btn" data-sol="3" type="button">Y4 (3-4)</button>
+        </div>
+        <p class="hint">
+          <strong>Momentary On/Off Coils:</strong> Touch &amp; hold an individual valve button to energize it. Releasing turns it off immediately, and both the UI and ESP32 firmware enforce a <strong>3.0 s max</strong> thermal auto-cutoff.
+        </p>
+      </div>
+
+      <div class="card glass">
+        <h3>Live Wiring &amp; PCNT Verification</h3>
+        <div class="kv-grid cols4">
+          <div class="kv-s"><span>TPS Voltage</span><strong id="bwTpsV">0.000 V</strong></div>
+          <div class="kv-s"><span>ATF Voltage</span><strong id="bwAtfV">0.000 V</strong></div>
+          <div class="kv-s"><span>Paddle UP / DN</span><strong id="bwPad">0 / 0</strong></div>
+          <div class="kv-s"><span>Bench Active</span><strong id="bwActive">NO</strong></div>
+          <div class="kv-s"><span>N2 PCNT</span><strong id="bwN2">0 RPM</strong></div>
+          <div class="kv-s"><span>N3 PCNT</span><strong id="bwN3">0 RPM</strong></div>
+          <div class="kv-s"><span>Output PCNT</span><strong id="bwOut">0 RPM</strong></div>
+          <div class="kv-s"><span>Engine PCNT</span><strong id="bwEng">0 RPM</strong></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+# PlatformIO & IDE
+.pio/
+.vscode/
+
+# Generated web bundle & offline preview
+include/tcu_index_html.h
+preview.html
+
+# Python caches
+__pycache__/
+*.pyc
+
+# KiCad / FreeCAD temporary, lock & backup files
+*.kicad_prl
+*.lck
+*-bak
+*.FCBak
+fp-info-cache
+
+# Local driving logs & non-repo personal folders
+Driving logs/
+enclosure/
+keyholders/
