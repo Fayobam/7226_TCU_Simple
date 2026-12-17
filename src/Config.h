@@ -109,6 +109,15 @@ enum ShiftStage : uint8_t {
     STAGE_FINISH  = 4   // Release solenoid, settle SPC/MPC back to cruise
 };
 
+// Classic 4-Quadrant OEM / Peng Dong Shift Classification
+enum ShiftClass : uint8_t {
+    SC_NONE       = 0,
+    SC_PWR_ON_UP  = 1,  // Accelerating upshift (on-coming clutch pulls turbine down)
+    SC_PWR_OFF_UP = 2,  // Lift-off / coast upshift (engine braking pulls turbine down)
+    SC_PWR_OFF_DN = 3,  // Coasting / braking downshift (on-coming clutch spins engine up)
+    SC_PWR_ON_DN  = 4   // Kickdown / power-on downshift (engine revs up first, then on-coming catches)
+};
+
 enum SolenoidId : uint8_t {
     SOL_NONE = 0,
     SOL_Y3   = 1, // 1-2 / 4-5
@@ -566,6 +575,12 @@ struct TcuTelemetry {
     uint8_t  wiz_mode;            // LearnWizMode (0=OFF, 1=CLUTCH, 2=TCC)
     uint8_t  wiz_done_mask;       // Bitmask (bits 0..7) of shifts converged (>=3 clean hits)
     uint8_t  wiz_tcc_bite;        // Live learned TCC kiss point % (0 if not yet locked)
+
+    // Peng Dong (2015) Shift Dynamics Telemetry (Lockup Jerk, Slip Energy, Closed-Loop S-Curve)
+    float    last_lockup_jerk;    // Peak lockup jerk (kRPM/s^2) at end of inertia phase
+    uint16_t last_shift_energy;   // Relative clutch thermal slip energy index
+    uint8_t  cl_track_active;     // 1 = Closed-loop S-curve inertia tracking active (VSS or N3/N2)
+    uint8_t  shift_class;         // ShiftClass (0=NONE, 1=PWR_ON_UP, 2=PWR_OFF_UP, 3=PWR_OFF_DN, 4=PWR_ON_DN)
 };
 
 // Live Guided Kiss-Point & Fill-Time Wizard status snapshot (Core 1 -> Core 0)
@@ -639,6 +654,9 @@ struct ShiftTraceBuffer {
     float    atf_c;
     uint8_t  timed_out;
     uint8_t  grade;     // ShiftGrade (0..5)
+    uint8_t  drive_mode;// DriveProfile (0=M, 1=C, 2=S, 3=A)
+    uint8_t  shift_class;// ShiftClass (0=NONE, 1=PWR_ON_UP, 2=PWR_OFF_UP, 3=PWR_OFF_DN, 4=PWR_ON_DN)
+    float    lockup_jerk;// Peak lockup jerk (kRPM/s^2)
     uint16_t xfer_ms;   // 85% mechanical RPM transfer time (ms)
     uint16_t count;
     ShiftTraceSample samples[SHIFT_TRACE_MAX_SAMPLES];

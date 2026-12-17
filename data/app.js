@@ -1135,12 +1135,14 @@
       const cellVal = baseV !== null ? `${baseV}%${adV ? (adV > 0 ? ` (+${adV})` : ` (${adV})`) : ''}` : '--';
       const gm = GRADE_META[item.grade || 0] || GRADE_META[0];
       const gTag = item.grade ? ` <span class="badge ${gm.cls}">${gm.txt}</span>` : '';
+      const modeCodes = ['M', 'C', 'S', 'A'];
+      const mTag = (item.mode !== undefined && item.mode !== null) ? ` <span class="badge">${modeCodes[item.mode] || '?'}</span>` : '';
       const toTag = item.toFlag ? ' <span class="badge warn">TO</span>' : '';
       const xferTxt = item.xfer ? `${item.xfer} / ${item.ms} ms` : `${item.ms} ms`;
       const isViewing = activeSnapshot && item.trace && activeSnapshot === item.trace;
       return `<tr class="${isViewing ? 'active-trace' : ''}">
         <td><strong>#${item.id}</strong></td>
-        <td><strong>${rn}</strong> @ ${bp}%${gTag}${toTag}</td>
+        <td><strong>${rn}</strong> @ ${bp}%${mTag}${gTag}${toTag}</td>
         <td>${xferTxt}</td>
         <td>+${Math.round(item.flare)} RPM</td>
         <td>${Number(item.atf).toFixed(0)}&deg;C</td>
@@ -1194,11 +1196,13 @@
     }
     const snap = {
       seq: d.seq, row: d.row, bin: d.bin, ms: d.ms, xfer: d.xfer || 0, grade: d.grade || 0,
+      mode: d.mode ?? null, sClass: d.sClass || 0, jerk: d.jerk || 0,
       flare: d.flare, atf: d.atf, toFlag: d.toFlag, n: d.n, pts
     };
     shiftHistory.unshift({
       id: ++shiftCounter, seq: d.seq, bootSession: true, row: d.row, bin: d.bin,
-      ms: d.ms, xfer: d.xfer || 0, grade: d.grade || 0, flare: d.flare, atf: d.atf, toFlag: d.toFlag, trace: snap
+      ms: d.ms, xfer: d.xfer || 0, grade: d.grade || 0, mode: d.mode ?? null,
+      sClass: d.sClass || 0, jerk: d.jerk || 0, flare: d.flare, atf: d.atf, toFlag: d.toFlag, trace: snap
     });
     if (shiftHistory.length > MAX_SHIFT_LOG) shiftHistory.length = MAX_SHIFT_LOG;
     saveVaultToStorage();
@@ -1691,18 +1695,23 @@
   if ($('btnDownloadAllLogs')) {
     $('btnDownloadAllLogs').addEventListener('click', () => {
       if (!shiftHistory.length) { showToast('No saved 200 Hz shifts in vault yet', false); return; }
-      const hdr = 'seq,shift,tps_bin,atf_c,dur_ms,xfer_ms,flare_rpm,timed_out,dt_ms,stage,eng_rpm,turb_rpm,n2_rpm,n3_rpm,out_rpm,tps_pct,spc_pct,mpc_pct\n';
+      const hdr = 'seq,shift,mode,shift_class,grade,tps_bin,atf_c,dur_ms,xfer_ms,flare_rpm,lock_jerk,timed_out,dt_ms,stage,eng_rpm,turb_rpm,n2_rpm,n3_rpm,out_rpm,tps_pct,spc_pct,mpc_pct\n';
       const lines = [];
+      const modeNames = ['M', 'C', 'S', 'A'];
+      const classNames = ['NONE', 'PWR_ON_UP', 'PWR_OFF_UP', 'PWR_OFF_DN', 'PWR_ON_DN'];
       // Export chronologically (oldest -> newest) for clean full-drive analysis
       const ordered = shiftHistory.slice().reverse();
       ordered.forEach((item) => {
         if (!item || !item.trace || !Array.isArray(item.trace.pts)) return;
         const lbl = (SHIFT_LABELS[item.row] ? SHIFT_LABELS[item.row].name : 'shift').replace('→', '-');
         const tBin = TPS_AXIS[item.bin] ?? 0;
+        const mName = (item.mode !== undefined && item.mode !== null) ? (modeNames[item.mode] || '') : '';
+        const cName = classNames[item.sClass || 0] || '';
+        const gName = (GRADE_META[item.grade || 0] || GRADE_META[0]).txt || '';
         item.trace.pts.forEach((p) => {
           lines.push([
-            item.seq || item.id || 0, lbl, tBin, Number(item.atf || 0).toFixed(1),
-            item.ms || 0, item.xfer || 0, Math.round(item.flare || 0), item.toFlag ? 1 : 0,
+            item.seq || item.id || 0, lbl, mName, cName, gName, tBin, Number(item.atf || 0).toFixed(1),
+            item.ms || 0, item.xfer || 0, Math.round(item.flare || 0), Number(item.jerk || 0).toFixed(1), item.toFlag ? 1 : 0,
             p.dt, STAGE_NAMES[p.st] || p.st, p.eng, p.turb, p.n2 ?? '', p.n3 ?? '', p.out, p.tps, p.spc, p.mpc
           ].join(','));
         });

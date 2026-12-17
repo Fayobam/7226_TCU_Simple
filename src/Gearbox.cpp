@@ -40,9 +40,9 @@ struct ProfileTraits {
 static ProfileTraits getProfileTraits(uint8_t prof) {
     switch (prof) {
         case PROFILE_COMFORT:
-            return { true,  true,  -3, 0, 1.20f, 0.88f, 0.85f,  0, -95.0f, 1800, 0.80f, 0.75f, false };
+            return { true,  true,  -4, 0, 1.32f, 0.88f, 0.85f,  0, -95.0f, 1800, 0.80f, 0.75f, false };
         case PROFILE_STANDARD:
-            return { true,  false,  0, 0, 1.00f, 1.00f, 1.00f,  0, -80.0f, 2500, 1.00f, 1.00f, false };
+            return { true,  false, -2, 0, 1.15f, 1.00f, 1.00f,  0, -80.0f, 2500, 1.00f, 1.00f, false };
         case PROFILE_AGILITY:
             return { true,  false, +4, +4, 0.72f, 1.04f, 1.08f, 68, -55.0f, 4500, 1.50f, 1.60f, true  };
         case PROFILE_MANUAL:
@@ -590,7 +590,12 @@ bool Gearbox::checkDownshiftSafe(const TcuSettings& cfg,
     float pred_from_turb = (r_cur > 0.1f) ? (speeds.turbine_rpm * (r_targ / r_cur)) : 0.0f;
     float predicted_rpm  = (pred_from_out > pred_from_turb) ? pred_from_out : pred_from_turb;
 
-    return predicted_rpm <= static_cast<float>(cfg.downshift_max_rpm);
+    float max_allowed = static_cast<float>(cfg.downshift_max_rpm);
+    // Extra safety margin on 2->1 when external VSS is absent so unmeasured road speed cannot overrev 1st
+    if (_using_virt_vss && target_gear == 1 && max_allowed > 1200.0f) {
+        max_allowed -= 600.0f;
+    }
+    return predicted_rpm <= max_allowed;
 }
 
 uint8_t Gearbox::matchForwardGear(const TcuSettings& cfg,
@@ -663,6 +668,18 @@ void Gearbox::startShift(uint32_t now_ms, uint8_t target_gear, const InputReadin
     _bite_delay_ms         = 0;
     _tcc_relock_armed      = false;
     _tcc_relock_boost_until_ms = 0;
+    if (target_gear > _gear) {
+        _shift_class = (_shift_tps >= 12.0f) ? SC_PWR_ON_UP : SC_PWR_OFF_UP;
+    } else {
+        _shift_class = (_shift_tps >= 15.0f) ? SC_PWR_ON_DN : SC_PWR_OFF_DN;
+    }
+    _ov_cl_trim            = 0.0f;
+    _ov_cl_active          = false;
+    _ov_soft_land_active   = false;
+    _prev_ov_rate_s        = 0.0f;
+    _has_ov_rate           = false;
+    _peak_lockup_jerk      = 0.0f;
+    _shift_energy_acc      = 0.0f;
 
     // Immediately drop TCC on shift initiation (preserve Glaze-Guard cooldown timer across shifts)
     _tcc_cmd = 0.0f;
@@ -1395,14 +1412,7 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                 // Prevent FILL -> OVERLAP pressure dip below fill_floor (eliminates deadband delay & 2-1 bounce)
                 float spc_lo = clampF(target_spc - span, fill_floor, target_spc);
                 float spc_hi = clampF(target_spc + span * 0.5f, spc_lo, 100.0f);
-                float spc_now = spc_lo + t_ramp * (spc_hi - spc_lo);
-
-                cmd.mpc_pct    = cruiseMpc(cfg, _target_gear, load_tps, _shift_atf);
-                cmd.spc_f      = spc_now;
-                cmd.spc_pct    = clampPct(spc_now);
-                _ov_end_spc    = spc_now;
-                cmd.tcc_pct    = 0;
-                cmd.active_sol = _shift_sol;
+                float spc_base = spc_lo + t_ramp * (spc_hi - spc_lo);
 
                 bool finished = false;
                 bool timed_out = false;
@@ -1410,7 +1420,7 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                                        _shift_row == SR_45 || _shift_row == SR_54);
                 bool n3_closed_loop = (!moving && is_y3_n3_shift && sp.n2_rpm >= 200.0f);
 
-                // Measure 85% mechanical RPM transfer time & peak turbine snap rate (works with OR without VSS!)
+                // Measure 85% mechanical RPM transfer time, peak turbine snap rate, lockup jerk & slip energy
                 float est_from = moving ? (sp.output_rpm * r_from) : _shift_entry_turb_rpm;
                 float est_to   = moving ? (sp.output_rpm * r_to)   : (_shift_entry_turb_rpm * (r_to / r_from));
                 float est_span = est_to - est_from;
@@ -1431,12 +1441,24 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                 }
                 if ((now_ms - _prev_ov_sample_ms) >= 20) {
                     float dt_ov = static_cast<float>(now_ms - _prev_ov_sample_ms);
-                    float rate = fabsf(sp.turbine_rpm - _prev_ov_turb_rpm) * (1000.0f / dt_ov);
+                    float signed_rate = (sp.turbine_rpm - _prev_ov_turb_rpm) * (1000.0f / dt_ov);
+                    float rate = fabsf(signed_rate);
                     if (rate > _peak_turb_rate_s) _peak_turb_rate_s = rate;
-                    _prev_ov_turb_rpm = sp.turbine_rpm;
+                    if (_has_ov_rate && (_shift_progress >= 75 || t_lin >= 0.75f)) {
+                        float jerk = fabsf(signed_rate - _prev_ov_rate_s) / (dt_ov * 0.001f);
+                        if (jerk > _peak_lockup_jerk) _peak_lockup_jerk = jerk;
+                    }
+                    _prev_ov_rate_s    = signed_rate;
+                    _has_ov_rate       = true;
+                    _prev_ov_turb_rpm  = sp.turbine_rpm;
                     _prev_ov_sample_ms = now_ms;
                 }
+                {
+                    float slip_abs = fabsf(sp.turbine_rpm - est_to);
+                    _shift_energy_acc += ((_shift_tps + 15.0f) * slip_abs * (static_cast<float>(dt_ms) * 0.001f)) * 0.002f;
+                }
 
+                float t_env = t_lin;
                 if (moving) {
                     // Tier 1: Hardware Output Speed Sensor (VSS) ratio-based closed-loop (all 8 shifts)
                     float rpm_from = sp.output_rpm * r_from;
@@ -1510,13 +1532,141 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                     float ol_ms = static_cast<float>(cfg.open_loop_overlap_ms) * c_scale;
                     if (ramp_ms > ol_ms) ol_ms = ramp_ms;
                     float ol_t = clampF(static_cast<float>(stage_elapsed) / ol_ms, 0.0f, 1.0f);
-                    float ol_spc = spc_lo + ol_t * (spc_hi - spc_lo);
-                    cmd.spc_f   = ol_spc;
-                    cmd.spc_pct = clampPct(ol_spc);
-                    _ov_end_spc = ol_spc;
+                    t_env    = ol_t;
+                    spc_base = spc_lo + ol_t * (spc_hi - spc_lo);
                     _shift_progress = clampPct(ol_t * 100.0f);
                     if (stage_elapsed >= static_cast<uint32_t>(ol_ms)) finished = true;
                 }
+
+                // --- 4-Quadrant OEM / Peng Dong (2015) Shift Shaping ---
+                // 1. Power-ON Downshift (Kickdown): Inertia phase FIRST (hold SPC kiss-ready while
+                //    engine revs up via early MPC bleed), then Torque phase SECOND (crisp SPC catch
+                //    as turbine approaches target gear sync, or immediately on flare >= 80 RPM).
+                // 2. Power-OFF Upshift: Engine braking already pulls turbine down -> gentle -2% SPC cushion.
+                bool cl_avail = (moving || n3_closed_loop);
+                if (_shift_class == SC_PWR_ON_DN) {
+                    float catch_f = 0.0f;
+                    if (_peak_flare >= 80.0f) {
+                        catch_f = 1.0f; // Flare protection: immediately catch lower gear
+                    } else if (cl_avail) {
+                        catch_f = clampF((static_cast<float>(_shift_progress) - 60.0f) / 35.0f, 0.0f, 1.0f);
+                    } else {
+                        catch_f = clampF((t_env - 0.40f) / 0.55f, 0.0f, 1.0f);
+                    }
+                    spc_base = spc_lo + catch_f * (spc_hi - spc_lo);
+                } else if (_shift_class == SC_PWR_OFF_UP && _peak_flare < 40.0f) {
+                    spc_base = clampF(spc_base - 2.0f, fill_floor, 100.0f);
+                }
+
+                // --- Peng Dong (2015) Strategy 1: Sensor-Gated Closed-Loop S-Curve Inertia Tracking ---
+                // Automatically activates when Tier-1 HW VSS (all 8 shifts) or Tier-2 N3/N2 (1<->2, 4<->5) is active;
+                // stays smoothly neutral (0%) during open-loop fallback or Power-ON Downshift rev-up.
+                if (cl_avail && _shift_class != SC_PWR_ON_DN && t_lin >= 0.10f && t_lin <= 0.92f) {
+                    float p_ref    = 0.5f * (1.0f - cosf(3.14159265f * t_lin));
+                    float p_meas   = static_cast<float>(_shift_progress) / 100.0f;
+                    float err      = p_ref - p_meas;
+                    float raw_trim = clampF(err * 12.0f, -4.0f, 5.0f);
+                    if (_peak_flare >= 60.0f && raw_trim < 0.0f) raw_trim = 0.0f;
+                    _ov_cl_trim += 0.25f * (raw_trim - _ov_cl_trim);
+                    _ov_cl_active = true;
+                } else {
+                    _ov_cl_trim  *= 0.85f;
+                    _ov_cl_active = false;
+                }
+
+                // --- Peng Dong (2015) Strategy 2: End-of-Inertia-Phase Soft-Landing SPC Taper ---
+                // Eases oncoming SPC slightly right before lockup to cancel the sudden inertia-torque step;
+                // zero pullback in Agility, Power-ON Downshift catch, or high-throttle sporty shifts.
+                float sl_max = 0.0f;
+                float sl_tps_lim = 0.0f;
+                if (_shift_class != SC_PWR_ON_DN) {
+                    if (cfg.drive_mode == PROFILE_COMFORT) {
+                        sl_max = 4.8f; sl_tps_lim = 55.0f;
+                    } else if (cfg.drive_mode == PROFILE_STANDARD) {
+                        sl_max = 3.8f; sl_tps_lim = 48.0f;
+                    } else if (cfg.drive_mode == PROFILE_MANUAL) {
+                        sl_max = 2.2f; sl_tps_lim = 35.0f;
+                    }
+                }
+                float soft_dip = 0.0f;
+                if (sl_max > 0.0f && _peak_flare < 40.0f && _shift_tps < sl_tps_lim) {
+                    float sl_fade = clampF((sl_tps_lim - _shift_tps) / sl_tps_lim, 0.0f, 1.0f);
+                    if (cl_avail) {
+                        if (_shift_progress >= 78) {
+                            float u = clampF((static_cast<float>(_shift_progress) - 78.0f) / 16.0f, 0.0f, 1.0f);
+                            soft_dip = sl_max * sl_fade * u;
+                        }
+                    } else if (_shift_tps < 25.0f && t_env >= 0.85f) {
+                        float u = clampF((t_env - 0.85f) / 0.15f, 0.0f, 1.0f);
+                        soft_dip = 0.5f * sl_max * sl_fade * u;
+                    }
+                }
+                if (soft_dip > 0.25f) _ov_soft_land_active = true;
+
+                float spc_now = clampF(spc_base + _ov_cl_trim - soft_dip, fill_floor, 100.0f);
+
+                // --- Peng Dong (2015) Strategy 3: 4-Quadrant All-Shift Coordinated MPC Off-Going Bleed ---
+                // All 722.6 shifts pass through overlap regulating valves (1-2/4-5, 2-3, 3-4) biased by MPC (p_Mod):
+                // - PWR_OFF_DN: generous smooth bleed so coasting downshifts release without bind.
+                // - PWR_ON_DN (kickdown): early-peaking MPC release so the engine revs freely to sync, then recovers.
+                // - PWR_OFF_UP: moderate bleed even on 1->2/2->3 because B1/B2 hold engine-braking torque!
+                // - PWR_ON_UP: gentle bleed on 1->2/2->3 (tapers to 0% by 40% TPS), fuller bleed on 3->4/4->5 (by 55% TPS).
+                float base_mpc = static_cast<float>(cruiseMpc(cfg, _target_gear, load_tps, _shift_atf));
+                float mpc_now  = base_mpc;
+                bool  is_fw_up = (_shift_row == SR_12 || _shift_row == SR_23);
+                float flare_abort = (_shift_class == SC_PWR_ON_DN) ? 80.0f : 50.0f;
+                if (_peak_flare < flare_abort) {
+                    float max_dip = 0.0f;
+                    float load_fade = 0.0f;
+                    float env = sinf(3.14159265f * t_env);
+
+                    if (_shift_class == SC_PWR_ON_DN) {
+                        // Early-peaking envelope (peaks at t_env = 0.30, recovers smoothly before catch)
+                        env = (t_env < 0.30f)
+                                  ? sinf(1.5707963f * (t_env / 0.30f))
+                                  : cosf(1.5707963f * ((t_env - 0.30f) / 0.70f));
+                        load_fade = clampF(1.0f - 0.65f * clampF((_shift_tps - 15.0f) / 65.0f, 0.0f, 1.0f), 0.35f, 1.0f);
+                        max_dip   = (cfg.drive_mode == PROFILE_COMFORT) ? 9.0f
+                                  : ((cfg.drive_mode == PROFILE_STANDARD) ? 8.0f : 5.5f);
+                    } else if (_shift_class == SC_PWR_OFF_DN) {
+                        load_fade = 1.0f;
+                        max_dip   = (cfg.drive_mode == PROFILE_COMFORT) ? 12.0f
+                                  : ((cfg.drive_mode == PROFILE_STANDARD) ? 10.0f : 5.0f);
+                    } else if (_shift_class == SC_PWR_OFF_UP) {
+                        load_fade = 1.0f;
+                        if (is_fw_up) {
+                            max_dip = (cfg.drive_mode == PROFILE_COMFORT) ? 7.0f
+                                    : ((cfg.drive_mode == PROFILE_STANDARD) ? 6.0f : 4.0f);
+                        } else {
+                            max_dip = (cfg.drive_mode == PROFILE_COMFORT) ? 9.5f
+                                    : ((cfg.drive_mode == PROFILE_STANDARD) ? 8.0f : 5.0f);
+                        }
+                    } else if (_shift_class == SC_PWR_ON_UP) {
+                        float tps_lim = is_fw_up ? 40.0f : 55.0f;
+                        if (_shift_tps < tps_lim) {
+                            load_fade = clampF((tps_lim - _shift_tps) / tps_lim, 0.0f, 1.0f);
+                            if (is_fw_up) {
+                                max_dip = (cfg.drive_mode == PROFILE_COMFORT) ? 5.0f
+                                        : ((cfg.drive_mode == PROFILE_STANDARD) ? 4.0f : 2.0f);
+                            } else {
+                                max_dip = (cfg.drive_mode == PROFILE_COMFORT) ? 8.5f
+                                        : ((cfg.drive_mode == PROFILE_STANDARD) ? 7.0f : 3.0f);
+                            }
+                        }
+                    }
+
+                    if (max_dip > 0.0f && load_fade > 0.0f && env > 0.0f) {
+                        mpc_now = clampF(base_mpc - max_dip * load_fade * env, 55.0f, base_mpc);
+                    }
+                }
+
+                cmd.mpc_f      = mpc_now;
+                cmd.mpc_pct    = clampPct(mpc_now);
+                cmd.spc_f      = spc_now;
+                cmd.spc_pct    = clampPct(spc_now);
+                _ov_end_spc    = spc_now;
+                cmd.tcc_pct    = 0;
+                cmd.active_sol = _shift_sol;
 
                 if ((moving || n3_closed_loop) && !_bite_detected && _shift_progress >= 5) {
                     _bite_detected = true;
@@ -1637,22 +1787,44 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                         }
                     }
 
+                    _last_lockup_jerk   = _peak_lockup_jerk / 1000.0f;
+                    _last_shift_energy  = static_cast<uint16_t>(clampF(_shift_energy_acc, 0.0f, 9999.0f));
+                    _ov_cl_active       = false;
                     _stage = STAGE_FINISH;
                     _stage_start_ms = now_ms;
                 }
             } else if (_stage == STAGE_FINISH) {
+                // Capture any residual lockup jerk during the first 60 ms of FINISH latch
+                if (stage_elapsed <= 60 && (now_ms - _prev_ov_sample_ms) >= 20) {
+                    float dt_ov = static_cast<float>(now_ms - _prev_ov_sample_ms);
+                    float signed_rate = (sp.turbine_rpm - _prev_ov_turb_rpm) * (1000.0f / dt_ov);
+                    if (_has_ov_rate) {
+                        float jerk = fabsf(signed_rate - _prev_ov_rate_s) / (dt_ov * 0.001f);
+                        if (jerk > _peak_lockup_jerk) {
+                            _peak_lockup_jerk = jerk;
+                            _last_lockup_jerk = _peak_lockup_jerk / 1000.0f;
+                        }
+                    }
+                    _prev_ov_rate_s    = signed_rate;
+                    _has_ov_rate       = true;
+                    _prev_ov_turb_rpm  = sp.turbine_rpm;
+                    _prev_ov_sample_ms = now_ms;
+                }
+
                 // OEM / UN52 Max-Pressure Latch: hold shift solenoid ON while SPC jumps to 100%
                 // for cfg.lock_hold_ms so the command valve latches onto the main pressure rail,
                 // then release solenoid for the final 80 ms settle. (Timed-out shifts release immediately.)
                 uint32_t lock_ms = _last_shift_timed_out ? 0 : static_cast<uint32_t>(cfg.lock_hold_ms);
                 bool keep_sol_for_latch = (stage_elapsed < lock_ms);
                 cmd.mpc_pct    = cruiseMpc(cfg, _gear, load_tps, inputs.atf_temp_c);
-                // On downshifts (160 ms) and light-load upshifts (<25% TPS, 100 ms), glide SPC smoothly
-                // from the exact OVERLAP exit pressure (_ov_end_spc) -> 100% (no backward dip or end-of-shift slam!)
-                uint32_t glide_ms = (_gear < _from_gear) ? 160 : ((_shift_tps < 25.0f && _shift_entry_turb_rpm < 2200.0f) ? 100 : 0);
+                // On downshifts (160 ms), light-load upshifts (<25% TPS, 100 ms), or any soft-landed shift (90 ms),
+                // glide SPC smoothly from exact OVERLAP exit pressure (_ov_end_spc) -> 100% (no lockup slam!)
+                uint32_t glide_ms = (_gear < _from_gear) ? 160
+                                  : ((_shift_tps < 25.0f && _shift_entry_turb_rpm < 2200.0f) ? 100
+                                  : (_ov_soft_land_active ? 90 : 0));
                 if (glide_ms > 0 && stage_elapsed < glide_ms) {
                     float f = static_cast<float>(stage_elapsed) / static_cast<float>(glide_ms);
-                    float spc_start = clampF(_ov_end_spc, target_spc, 100.0f);
+                    float spc_start = clampF(_ov_end_spc, 40.0f, 100.0f);
                     cmd.spc_f   = spc_start + f * (100.0f - spc_start);
                     cmd.spc_pct = clampPct(cmd.spc_f);
                 } else {
@@ -1671,6 +1843,7 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                     _stage = STAGE_IDLE;
                     _shift_sol = SOL_NONE;
                     _shift_row = SR_NONE;
+                    _shift_class = SC_NONE;
                     _target_gear = _gear;
                     _shift_progress = 0;
                     _last_idle_enter_ms = now_ms;
@@ -1814,7 +1987,12 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                     // Evaluate Downshift (Kickdown or Coast)
                     if (_gear > 1 && !dn_inhibited) {
                         bool skip_21 = (_gear == 2 && !allow_first && _eff_tps_pct < 65.0f);
-                        if (!skip_21) {
+                        // No-VSS 2->1 overrev protection: without external HW VSS, only allow rolling auto 2->1
+                        // at low confirmed speed (<=1500 RPM turbine => <=2450 RPM in 1st) with verified N2==N3!
+                        bool no_vss_21_block = (_gear == 2 && _using_virt_vss &&
+                                                (sp.turbine_rpm > 1500.0f || sp.n2_rpm < 150.0f ||
+                                                 fabsf(sp.n2_rpm - sp.n3_rpm) > 130.0f));
+                        if (!skip_21 && !no_vss_21_block) {
                             float dn_rpm = interpRowU16(cfg.auto_dn_rpm[_gear - 2], _eff_tps_pct) * prof.dn_rpm_scale;
                             if (eff_sp > 0.25f) {
                                 dn_rpm *= (1.00f + ((eff_sp - 0.25f) / 0.75f) * 0.10f);
@@ -2050,6 +2228,10 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
     }
     out_telem.wiz_done_mask     = done_mask;
     out_telem.wiz_tcc_bite      = _wiz.tcc_bite_pct;
+    out_telem.last_lockup_jerk  = _last_lockup_jerk;
+    out_telem.last_shift_energy = _last_shift_energy;
+    out_telem.cl_track_active   = _ov_cl_active ? 1 : 0;
+    out_telem.shift_class       = (_stage != STAGE_IDLE) ? _shift_class : static_cast<uint8_t>(SC_NONE);
 
     if (cmd.mpc_f < 0.0f) cmd.mpc_f = static_cast<float>(cmd.mpc_pct);
     if (cmd.spc_f < 0.0f) cmd.spc_f = static_cast<float>(cmd.spc_pct);

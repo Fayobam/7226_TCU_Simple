@@ -925,6 +925,10 @@ String WebUI::buildTelemetryJson() {
     doc["wizMode"]    = t.wiz_mode;
     doc["wizDone"]    = t.wiz_done_mask;
     doc["wizTccBite"] = t.wiz_tcc_bite;
+    doc["lockJerk"]   = roundf(t.last_lockup_jerk * 10.0f) / 10.0f;
+    doc["shiftEngy"]  = t.last_shift_energy;
+    doc["clTrack"]    = t.cl_track_active;
+    doc["sClass"]     = t.shift_class;
     doc["wcanMask"]   = _wcan.getOnlineNodeMask(millis());
 
     String out;
@@ -960,12 +964,14 @@ String WebUI::buildTraceJson(uint32_t req_seq) {
     // Compact parallel-array JSON avoids large DOM heap overhead on Core 0
     String s;
     s.reserve(snap.count * 36 + 200);
-    char hdr[224];
+    char hdr[288];
     snprintf(hdr, sizeof(hdr),
              "{\"seq\":%lu,\"row\":%u,\"bin\":%u,\"from\":%u,\"to\":%u,"
-             "\"ms\":%u,\"xfer\":%u,\"grade\":%u,\"flare\":%.0f,\"atf\":%.1f,\"toFlag\":%u,\"n\":%u,",
+             "\"ms\":%u,\"xfer\":%u,\"grade\":%u,\"mode\":%u,\"sClass\":%u,\"jerk\":%.1f,"
+             "\"flare\":%.0f,\"atf\":%.1f,\"toFlag\":%u,\"n\":%u,",
              (unsigned long)snap.seq, snap.row, snap.tps_bin, snap.from_gear, snap.to_gear,
-             snap.duration_ms, snap.xfer_ms, snap.grade, snap.peak_flare, snap.atf_c, snap.timed_out, snap.count);
+             snap.duration_ms, snap.xfer_ms, snap.grade, snap.drive_mode, snap.shift_class,
+             snap.lockup_jerk, snap.peak_flare, snap.atf_c, snap.timed_out, snap.count);
     s += hdr;
 
     auto appendField = [&](const char* key, bool trailing_comma, auto getter) {

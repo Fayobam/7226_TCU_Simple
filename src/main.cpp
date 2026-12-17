@@ -138,9 +138,11 @@ static void physicsTask(void* arg) {
             g_rec.count     = 0;
             g_rec.row       = telem.active_shift_row;
             g_rec.tps_bin   = telem.active_tps_bin;
-            g_rec.from_gear = telem.gear;
-            g_rec.to_gear   = telem.target_gear;
-            g_rec.atf_c     = telem.atf_temp_c;
+            g_rec.from_gear   = telem.gear;
+            g_rec.to_gear     = telem.target_gear;
+            g_rec.atf_c       = telem.atf_temp_c;
+            g_rec.drive_mode  = telem.drive_mode;
+            g_rec.shift_class = telem.shift_class;
         }
         if (rec_active) {
             if (!rec_in_tail && telem.stage == STAGE_IDLE) {
@@ -168,6 +170,9 @@ static void physicsTask(void* arg) {
                 g_rec.duration_ms = telem.last_shift_ms;
                 g_rec.peak_flare  = telem.last_shift_peak_flare;
                 g_rec.timed_out   = telem.last_shift_timed_out;
+                g_rec.grade       = telem.last_shift_grade;
+                g_rec.xfer_ms     = telem.last_transfer_ms;
+                g_rec.lockup_jerk = telem.last_lockup_jerk;
                 if (telem.last_shift_row < SHIFT_ROW_COUNT) {
                     g_rec.row     = telem.last_shift_row;
                     g_rec.tps_bin = telem.last_shift_tps_bin;

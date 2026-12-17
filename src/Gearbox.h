@@ -138,6 +138,18 @@ class Gearbox {
     int8_t   _last_adapt_fill_d = 0;
     uint16_t _last_transfer_ms = 0;
 
+    // Peng Dong (2015) Coordinated MPC Bleed, S-Curve Tracking & Soft-Landing state
+    uint8_t  _shift_class = SC_NONE;
+    float    _ov_cl_trim = 0.0f;
+    bool     _ov_cl_active = false;
+    bool     _ov_soft_land_active = false;
+    float    _prev_ov_rate_s = 0.0f;
+    bool     _has_ov_rate = false;
+    float    _peak_lockup_jerk = 0.0f;
+    float    _shift_energy_acc = 0.0f;
+    float    _last_lockup_jerk = 0.0f;
+    uint16_t _last_shift_energy = 0;
+
     // Bench shift-coil thermal safety guard (3 s max on-time per press)
     uint8_t  _bench_sol_id = SOL_NONE;
     uint32_t _bench_sol_start_ms = 0;

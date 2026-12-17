@@ -1594,6 +1594,214 @@ void test_four_zone_temperature_adaptive_engine() {
     TEST_ASSERT_EQUAL_UINT16(0, cfg.temp_adapt_count);
 }
 
+// ============================================================================
+// Test 27: Peng Dong (2015) Coordinated MPC Off-Going Bleed, Sensor-Gated
+//          S-Curve Inertia Tracking, Soft-Landing SPC Taper & Lockup Diagnostics
+// ============================================================================
+static void test_dong_mpc_bleed_soft_landing_and_scurve_tracking() {
+    const TransSpec& spec = getTransSpec(NAG_SMALL);
+    TcuSettings cfg = makeDefaultSettings();
+    cfg.drive_mode   = PROFILE_STANDARD;
+    cfg.out_speed_en = 1;
+    BenchCommand bench = {};
+    TcuTelemetry telem = {};
+
+    auto makeSpeeds = [&](float n2, float n3, float out_rpm, float eng_rpm, uint32_t seq) -> SpeedReadings {
+        SpeedReadings s = {};
+        s.n2_rpm      = n2;
+        s.n3_rpm      = n3;
+        s.turbine_rpm = (n3 < 20.0f) ? (n2 * spec.blend_k) : n2;
+        s.output_rpm  = out_rpm;
+        s.engine_rpm  = eng_rpm;
+        s.sample_seq  = seq;
+        s.hw_ok       = true;
+        return s;
+    };
+
+    // Helper: bring gearbox into a confirmed rolling gear g with HW VSS
+    auto enterGear = [&](Gearbox& gb, uint32_t& t, uint8_t g, float out_rpm, float tps) {
+        gb.reset();
+        t = 1000;
+        SpeedReadings sp = makeSpeeds(0, 0, 0, 800, 0);
+        InputReadings in = makeInputs(true, tps, 70.0f);
+        gb.update(t, cfg, sp, in, bench, telem);
+        in.atf_open_pn = false;
+        sp = makeForwardSpeeds(NAG_SMALL, g, out_rpm, out_rpm * spec.ratio[g - 1] + 80.0f);
+        for (int i = 0; i < 45; ++i) {
+            t += 20;
+            sp.sample_seq = i + 1;
+            gb.update(t, cfg, sp, in, bench, telem);
+        }
+        TEST_ASSERT_EQUAL_UINT8(g, telem.gear);
+    };
+
+    // 1. Clutch-to-clutch 3->4 at light load (10% TPS): MPC dips during OVERLAP to bleed off-going clutch
+    Gearbox gb;
+    uint32_t t = 0;
+    enterGear(gb, t, 3, 1200.0f, 10.0f);
+    float base_mpc_4 = static_cast<float>(cfg.mpc_map[3][0]); // 4th gear ~10% TPS
+    InputReadings in = makeInputs(false, 10.0f, 70.0f);
+    in.up_edge = true;
+    SpeedReadings sp = makeSpeeds(1200.0f * spec.ratio[2], 1200.0f * spec.ratio[2], 1200.0f, 1900.0f, 10);
+    t += 20;
+    SolenoidCommand cmd = gb.update(t, cfg, sp, in, bench, telem);
+    in.up_edge = false;
+
+    float min_ov_mpc = 100.0f;
+    bool saw_cl_track = false;
+    for (int i = 0; i < 40; ++i) {
+        t += 10;
+        // Mid-shift ratio (~50% progress between 3rd and 4th)
+        float mid_turb = 1200.0f * (0.5f * (spec.ratio[2] + spec.ratio[3]));
+        sp = makeSpeeds(mid_turb, mid_turb, 1200.0f, mid_turb + 60.0f, 20 + i);
+        cmd = gb.update(t, cfg, sp, in, bench, telem);
+        if (telem.stage == STAGE_OVERLAP) {
+            if (cmd.mpc_f < min_ov_mpc) min_ov_mpc = cmd.mpc_f;
+            if (telem.cl_track_active == 1) saw_cl_track = true;
+        }
+    }
+    TEST_ASSERT_TRUE(min_ov_mpc < base_mpc_4 - 1.5f); // Off-going bleed active on 3->4 light load
+    TEST_ASSERT_TRUE(min_ov_mpc >= 55.0f);            // Never violates safety floor
+    TEST_ASSERT_TRUE(saw_cl_track);                   // Closed-loop S-curve active with HW VSS
+
+    // 2. High-load 3->4 (75% TPS): MPC bleed tapers to 0% so holding clutches keep full line pressure
+    enterGear(gb, t, 3, 1400.0f, 75.0f);
+    in = makeInputs(false, 75.0f, 70.0f);
+    in.up_edge = true;
+    sp = makeSpeeds(1400.0f * spec.ratio[2], 1400.0f * spec.ratio[2], 1400.0f, 2200.0f, 100);
+    t += 20;
+    cmd = gb.update(t, cfg, sp, in, bench, telem);
+    in.up_edge = false;
+    float min_wot_mpc = 100.0f;
+    for (int i = 0; i < 35; ++i) {
+        t += 10;
+        float mid_turb = 1400.0f * (0.5f * (spec.ratio[2] + spec.ratio[3]));
+        sp = makeSpeeds(mid_turb, mid_turb, 1400.0f, mid_turb + 100.0f, 110 + i);
+        cmd = gb.update(t, cfg, sp, in, bench, telem);
+        if (telem.stage == STAGE_OVERLAP && cmd.mpc_f < min_wot_mpc) min_wot_mpc = cmd.mpc_f;
+    }
+    TEST_ASSERT_TRUE(min_wot_mpc >= 99.0f); // Full holding line pressure at 75% TPS
+
+    // 3. Freewheel-assisted 1->2: Power-OFF gets deeper MPC bleed than light Power-ON, and 45% TPS gets 0% dip
+    enterGear(gb, t, 1, 500.0f, 5.0f);
+    float base_mpc_2_lo = static_cast<float>(cfg.mpc_map[1][0]);
+    in = makeInputs(false, 5.0f, 70.0f); // Power-OFF Upshift (<12% TPS)
+    in.up_edge = true;
+    sp = makeForwardSpeeds(NAG_SMALL, 1, 500.0f, 2000.0f);
+    t += 20;
+    cmd = gb.update(t, cfg, sp, in, bench, telem);
+    in.up_edge = false;
+    TEST_ASSERT_EQUAL_UINT8(SC_PWR_OFF_UP, telem.shift_class);
+    float min_12_off_mpc = 100.0f;
+    for (int i = 0; i < 35; ++i) {
+        t += 10;
+        float mid_turb = 500.0f * (0.5f * (spec.ratio[0] + spec.ratio[1]));
+        sp = makeSpeeds(mid_turb, mid_turb * 0.5f, 500.0f, mid_turb + 60.0f, 210 + i);
+        cmd = gb.update(t, cfg, sp, in, bench, telem);
+        if (telem.stage == STAGE_OVERLAP && cmd.mpc_f < min_12_off_mpc) min_12_off_mpc = cmd.mpc_f;
+    }
+    TEST_ASSERT_TRUE(min_12_off_mpc < base_mpc_2_lo - 3.0f); // Power-OFF 1->2 bleeds B1 cleanly
+
+    // Power-ON 1->2 at 20% TPS: gentler bleed (~1.5%)
+    enterGear(gb, t, 1, 500.0f, 20.0f);
+    in = makeInputs(false, 20.0f, 70.0f);
+    in.up_edge = true;
+    sp = makeForwardSpeeds(NAG_SMALL, 1, 500.0f, 2000.0f);
+    t += 20;
+    cmd = gb.update(t, cfg, sp, in, bench, telem);
+    in.up_edge = false;
+    TEST_ASSERT_EQUAL_UINT8(SC_PWR_ON_UP, telem.shift_class);
+    float min_12_on_mpc = 100.0f;
+    for (int i = 0; i < 35; ++i) {
+        t += 10;
+        float mid_turb = 500.0f * (0.5f * (spec.ratio[0] + spec.ratio[1]));
+        sp = makeSpeeds(mid_turb, mid_turb * 0.5f, 500.0f, mid_turb + 60.0f, 260 + i);
+        cmd = gb.update(t, cfg, sp, in, bench, telem);
+        if (telem.stage == STAGE_OVERLAP && cmd.mpc_f < min_12_on_mpc) min_12_on_mpc = cmd.mpc_f;
+    }
+    TEST_ASSERT_TRUE(min_12_off_mpc < min_12_on_mpc); // Power-OFF bleeds deeper than Power-ON
+
+    // 3b. Power-ON Downshift (Kickdown 3->2 at 50% TPS): early MPC release + kiss-ready SPC early -> crisp catch late
+    enterGear(gb, t, 3, 1200.0f, 50.0f);
+    in = makeInputs(false, 50.0f, 70.0f);
+    in.down_edge = true;
+    sp = makeForwardSpeeds(NAG_SMALL, 3, 1200.0f, 1900.0f);
+    t += 20;
+    cmd = gb.update(t, cfg, sp, in, bench, telem);
+    in.down_edge = false;
+    TEST_ASSERT_EQUAL_UINT8(SC_PWR_ON_DN, telem.shift_class);
+    float early_kd_spc = 100.0f, late_kd_spc = 0.0f, min_kd_mpc = 100.0f;
+    for (int i = 0; i < 40; ++i) {
+        t += 10;
+        // First half: turbine still near 3rd (~20% prog); second half: revved up to 85% prog near 2nd sync
+        float frac = (i < 22) ? 0.20f : 0.88f;
+        float r_now = spec.ratio[2] + frac * (spec.ratio[1] - spec.ratio[2]);
+        float turb = 1200.0f * r_now;
+        sp = makeSpeeds(turb, turb, 1200.0f, turb + 120.0f, 300 + i);
+        cmd = gb.update(t, cfg, sp, in, bench, telem);
+        if (telem.stage == STAGE_OVERLAP) {
+            if (cmd.mpc_f < min_kd_mpc) min_kd_mpc = cmd.mpc_f;
+            if (telem.shift_progress_pct < 30 && cmd.spc_f < early_kd_spc) early_kd_spc = cmd.spc_f;
+            if (telem.shift_progress_pct > 80 && cmd.spc_f > late_kd_spc)  late_kd_spc  = cmd.spc_f;
+        }
+    }
+    TEST_ASSERT_TRUE(min_kd_mpc < 96.0f);             // Early MPC release lets engine rev freely
+    TEST_ASSERT_TRUE(late_kd_spc > early_kd_spc + 4.0f); // SPC holds kiss-ready early, catches crisply near sync
+
+    // 4. Sensor-gated S-curve OFF when VSS disabled on open-loop 2->3 shift
+    cfg.out_speed_en = 0;
+    gb.reset();
+    t = 1000;
+    sp = makeSpeeds(0, 0, 0, 800, 0);
+    in = makeInputs(true, 10.0f, 70.0f);
+    gb.update(t, cfg, sp, in, bench, telem);
+    in.atf_open_pn = false;
+    // Engage 1st, then shift 1->2, then shift 2->3 without VSS
+    for (int i = 0; i < 15; ++i) { t += 20; gb.update(t, cfg, makeSpeeds(1800, 0, 0, 1850, i), in, bench, telem); }
+    in.up_edge = true; t += 20; gb.update(t, cfg, makeSpeeds(1800, 0, 0, 1850, 20), in, bench, telem);
+    in.up_edge = false;
+    for (int i = 0; i < 60; ++i) { t += 20; gb.update(t, cfg, makeSpeeds(1400, 1400, 0, 1450, 25 + i), in, bench, telem); }
+    TEST_ASSERT_EQUAL_UINT8(2, telem.gear);
+    in.up_edge = true; t += 20; gb.update(t, cfg, makeSpeeds(1800, 1800, 0, 1850, 100), in, bench, telem);
+    in.up_edge = false;
+    bool cl_in_open_loop = false;
+    for (int i = 0; i < 50; ++i) {
+        t += 15;
+        gb.update(t, cfg, makeSpeeds(1500, 1500, 0, 1550, 105 + i), in, bench, telem);
+        if (telem.stage == STAGE_OVERLAP && telem.cl_track_active == 1) cl_in_open_loop = true;
+    }
+    TEST_ASSERT_FALSE(cl_in_open_loop); // Pure open-loop 2->3 keeps S-curve safely disabled
+
+    // 5. Soft-Landing SPC Taper: Comfort pulls SPC back at 90% progress vs Agility (0% pullback) + logs energy
+    cfg.out_speed_en = 1;
+    auto runLateOverlapSpc = [&](uint8_t mode) -> float {
+        cfg.drive_mode = mode;
+        enterGear(gb, t, 2, 1000.0f, 10.0f);
+        InputReadings inp = makeInputs(false, 10.0f, 70.0f);
+        inp.up_edge = true;
+        SpeedReadings spd = makeSpeeds(1000.0f * spec.ratio[1], 1000.0f * spec.ratio[1], 1000.0f, 2500.0f, 300);
+        t += 20;
+        gb.update(t, cfg, spd, inp, bench, telem);
+        inp.up_edge = false;
+        float late_spc = 100.0f;
+        for (int i = 0; i < 45; ++i) {
+            t += 10;
+            // Hold ratio at 90% progress so soft-landing taper engages cleanly
+            float r90 = spec.ratio[1] + 0.90f * (spec.ratio[2] - spec.ratio[1]);
+            float turb = 1000.0f * r90;
+            spd = makeSpeeds(turb, turb, 1000.0f, turb + 50.0f, 310 + i);
+            SolenoidCommand c = gb.update(t, cfg, spd, inp, bench, telem);
+            if (telem.stage == STAGE_OVERLAP && telem.shift_progress_pct >= 88) {
+                late_spc = c.spc_f;
+            }
+        }
+        return late_spc;
+    };
+    float spc_comfort = runLateOverlapSpc(PROFILE_COMFORT);
+    float spc_agility = runLateOverlapSpc(PROFILE_AGILITY);
+    TEST_ASSERT_TRUE(spc_comfort < spc_agility - 3.0f);
+}
+
 int main(int argc, char** argv) {
     (void)argc; (void)argv;
     UNITY_BEGIN();
@@ -1623,5 +1831,6 @@ int main(int argc, char** argv) {
     RUN_TEST(test_koeo_zero_pwm_solenoid_standby);
     RUN_TEST(test_n2_n3_gear_parity_guard_and_low_speed_coast_downshift);
     RUN_TEST(test_four_zone_temperature_adaptive_engine);
+    RUN_TEST(test_dong_mpc_bleed_soft_landing_and_scurve_tracking);
     return UNITY_END();
 }
