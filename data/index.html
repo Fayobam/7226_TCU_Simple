@@ -704,6 +704,31 @@
           <div class="kv-s"><span>Engine PCNT</span><strong id="bwEng">0 RPM</strong></div>
         </div>
       </div>
+
+      <div class="card glass">
+        <div class="card-head">
+          <h3>Wi-Fi OTA Firmware Update</h3>
+          <span class="badge warn" id="otaSafetyBadge">CHECKING...</span>
+        </div>
+        <p class="hint" style="margin-top:0">
+          Flash <code>.pio/build/esp32doit-devkit-v1/firmware.bin</code> directly over <strong>SIMPLETCU</strong> Wi-Fi &mdash; no USB cable needed.
+          All your NVS maps &amp; adaptives are preserved. Hardware-interlocked to <strong>P/N &amp; Engine OFF</strong>.
+        </p>
+        <div class="kv-grid cols2" style="margin-bottom:10px">
+          <div class="kv-s"><span>Current Build</span><strong id="otaBuildInfo">--</strong></div>
+          <div class="kv-s"><span>OTA Slot Limit</span><strong id="otaSlotInfo">--</strong></div>
+        </div>
+        <div class="btn-row" style="align-items:center">
+          <input type="file" id="otaFile" accept=".bin,application/octet-stream" style="flex:1;min-width:180px">
+          <button class="btn pri" id="btnOtaUpload" type="button" disabled>Upload &amp; Flash</button>
+        </div>
+        <div id="otaProgWrap" style="display:none;margin-top:10px">
+          <div style="height:10px;border-radius:6px;background:rgba(255,255,255,0.1);overflow:hidden">
+            <div id="otaProgBar" style="height:100%;width:0%;background:var(--accent,#38bdf8);transition:width 0.12s"></div>
+          </div>
+          <div class="sub" id="otaStatusTxt" style="margin-top:6px">Preparing upload...</div>
+        </div>
+      </div>
     </section>
   </main>
 

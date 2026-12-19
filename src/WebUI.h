@@ -81,4 +81,10 @@ class WebUI {
     uint32_t _last_cleanup_ms = 0;
     float    _tcu_temp_c = 0.0f;
     WCanBus  _wcan;
+
+    // Standstill-interlocked Wi-Fi OTA update state (Core 0 only)
+    bool     _ota_ok = false;
+    bool     _ota_reboot_pend = false;
+    uint32_t _ota_reboot_at_ms = 0;
+    char     _ota_err[96] = {};
 };

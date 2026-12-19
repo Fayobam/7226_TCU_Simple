@@ -4,6 +4,7 @@
 #include "tcu_index_html.h"
 #include <WiFi.h>
 #include <ArduinoJson.h>
+#include <Update.h>
 #include <esp_attr.h>
 #include <esp_system.h>
 #include <cstring>
@@ -182,6 +183,77 @@ void WebUI::begin(const TcuSettings& initial_settings) {
     _server.on("/api/learn_wiz", HTTP_GET, [this](AsyncWebServerRequest* req) {
         req->send(200, "application/json", this->buildLearnWizJson());
     });
+
+    auto isOtaSafe = [this]() -> bool {
+        TcuTelemetry t;
+        portENTER_CRITICAL(&_mux);
+        t = _telem;
+        portEXIT_CRITICAL(&_mux);
+        return (t.range == RANGE_PN && t.output_rpm < 20.0f &&
+                t.n2_rpm < 50.0f && t.n3_rpm < 50.0f && t.engine_rpm < 150.0f);
+    };
+
+    _server.on("/api/ota_info", HTTP_GET, [isOtaSafe](AsyncWebServerRequest* req) {
+        char buf[160];
+        snprintf(buf, sizeof(buf),
+                 "{\"build\":\"%s %s\",\"safe\":%s,\"maxBytes\":%lu}",
+                 __DATE__, __TIME__, isOtaSafe() ? "true" : "false",
+                 (unsigned long)ESP.getFreeSketchSpace());
+        req->send(200, "application/json", buf);
+    });
+
+    _server.on(
+        "/api/ota", HTTP_POST,
+        [this](AsyncWebServerRequest* req) {
+            if (_ota_ok) {
+                req->send(200, "application/json", "{\"ok\":true,\"msg\":\"Firmware flashed! Rebooting TCU...\"}");
+            } else {
+                String msg = _ota_err[0] ? String(_ota_err) : String("OTA upload failed");
+                msg.replace("\"", "'");
+                req->send(409, "application/json", String("{\"ok\":false,\"msg\":\"") + msg + "\"}");
+            }
+        },
+        [this, isOtaSafe](AsyncWebServerRequest* req, const String& filename, size_t index,
+                          uint8_t* data, size_t len, bool final) {
+            (void)req;
+            (void)filename;
+            if (index == 0) {
+                _ota_ok = false;
+                _ota_err[0] = '\0';
+                if (!isOtaSafe()) {
+                    strlcpy(_ota_err, "OTA blocked: Shift to P/N with engine OFF", sizeof(_ota_err));
+                    return;
+                }
+                if (len == 0 || data[0] != 0xE9) {
+                    strlcpy(_ota_err, "Invalid image: select ESP32 firmware.bin", sizeof(_ota_err));
+                    return;
+                }
+                if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+                    strlcpy(_ota_err, Update.errorString(), sizeof(_ota_err));
+                    return;
+                }
+            }
+            if (_ota_err[0] != '\0') return;
+            if (len > 0 && Update.write(data, len) != len) {
+                strlcpy(_ota_err, Update.errorString(), sizeof(_ota_err));
+                Update.abort();
+                return;
+            }
+            if (final) {
+                if (!isOtaSafe()) {
+                    strlcpy(_ota_err, "OTA aborted: vehicle left P/N standstill", sizeof(_ota_err));
+                    Update.abort();
+                    return;
+                }
+                if (Update.end(true)) {
+                    _ota_ok           = true;
+                    _ota_reboot_pend  = true;
+                    _ota_reboot_at_ms = millis() + 700;
+                } else {
+                    strlcpy(_ota_err, Update.errorString(), sizeof(_ota_err));
+                }
+            }
+        });
 
     // Captive portal OS probes (Android, iOS/macOS, Windows, Firefox) -> redirect to /portal info page
     auto sendPortalRedirect = [portal_url](AsyncWebServerRequest* req) {
@@ -1207,6 +1279,11 @@ void WebUI::loop() {
     processQueuedCommands();
 
     uint32_t now = millis();
+
+    if (_ota_reboot_pend && (int32_t)(now - _ota_reboot_at_ms) >= 0) {
+        _ota_reboot_pend = false;
+        ESP.restart();
+    }
 
     bool do_bcast = false;
     bool do_save  = false;

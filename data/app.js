@@ -1495,6 +1495,7 @@
     $('bwN3').textContent = `${t.n3} RPM`;
     $('bwOut').textContent = `${t.out} RPM`;
     $('bwEng').textContent = `${t.eng} RPM`;
+    updateOtaSafety(t);
 
     if (!scopePaused) {
       scopeBuf.push({
@@ -1923,12 +1924,98 @@
   if ($('btnWizReset'))  $('btnWizReset').addEventListener('click', () => { sendJson({ cmd: 'wiz_reset' }); setTimeout(pollWizState, 250); });
   if ($('btnWizApply'))  $('btnWizApply').addEventListener('click', () => { sendJson({ cmd: 'wiz_apply' }); setTimeout(pollWizState, 350); });
 
+  // --- Standstill-Interlocked Wi-Fi OTA Firmware Update ---
+  let otaSafeNow = false;
+  let otaUploading = false;
+
+  function updateOtaSafety(t) {
+    const b = $('otaSafetyBadge');
+    const btn = $('btnOtaUpload');
+    const fi = $('otaFile');
+    if (!b || !btn) return;
+    otaSafeNow = (t.range === 0 && (t.out || 0) < 20 && (t.n2 || 0) < 50 && (t.n3 || 0) < 50 && (t.eng || 0) < 150);
+    b.textContent = otaSafeNow ? 'READY (P/N · ENGINE OFF)' : 'LOCKED (PARK & ENGINE OFF)';
+    b.className = otaSafeNow ? 'badge ok' : 'badge err';
+    const hasFile = !!(fi && fi.files && fi.files.length > 0);
+    btn.disabled = otaUploading || !otaSafeNow || !hasFile;
+  }
+
+  async function fetchOtaInfo() {
+    try {
+      const r = await fetch('/api/ota_info', { cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json();
+      if ($('otaBuildInfo')) $('otaBuildInfo').textContent = d.build || '--';
+      if ($('otaSlotInfo') && d.maxBytes) $('otaSlotInfo').textContent = `${(d.maxBytes / 1024).toFixed(0)} KB`;
+    } catch (_) {}
+  }
+
+  if ($('otaFile')) {
+    $('otaFile').addEventListener('change', () => {
+      const btn = $('btnOtaUpload');
+      if (btn) btn.disabled = otaUploading || !otaSafeNow || !$('otaFile').files.length;
+    });
+  }
+
+  if ($('btnOtaUpload')) {
+    $('btnOtaUpload').addEventListener('click', () => {
+      const fi = $('otaFile');
+      const file = fi && fi.files && fi.files[0];
+      if (!file || !otaSafeNow || otaUploading) return;
+      if (!file.name.toLowerCase().endsWith('.bin')) {
+        showToast('Please select an ESP32 firmware .bin file', false);
+        return;
+      }
+      if (!confirm(`Flash "${file.name}" (${(file.size / 1024).toFixed(1)} KB) to TCU over Wi-Fi?\nKeep ignition ON in P/N until reboot completes.`)) {
+        return;
+      }
+      otaUploading = true;
+      $('btnOtaUpload').disabled = true;
+      if ($('otaProgWrap')) $('otaProgWrap').style.display = 'block';
+      if ($('otaProgBar')) $('otaProgBar').style.width = '0%';
+      if ($('otaStatusTxt')) $('otaStatusTxt').textContent = 'Uploading firmware... 0%';
+
+      const fd = new FormData();
+      fd.append('firmware', file, file.name);
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/ota', true);
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
+          if ($('otaProgBar')) $('otaProgBar').style.width = `${pct}%`;
+          if ($('otaStatusTxt')) $('otaStatusTxt').textContent = pct < 100 ? `Uploading & flashing... ${pct}%` : 'Verifying image & rebooting...';
+        }
+      };
+      xhr.onload = () => {
+        otaUploading = false;
+        let msg = 'OTA complete! Rebooting TCU...';
+        let ok = (xhr.status >= 200 && xhr.status < 300);
+        try { const j = JSON.parse(xhr.responseText); if (j.msg) msg = j.msg; if (j.ok !== undefined) ok = !!j.ok; } catch (_) {}
+        if ($('otaStatusTxt')) $('otaStatusTxt').textContent = msg;
+        showToast(msg, ok);
+        if (ok) {
+          setTimeout(() => { fetchOtaInfo(); }, 4500);
+        } else {
+          $('btnOtaUpload').disabled = !otaSafeNow;
+        }
+      };
+      xhr.onerror = () => {
+        otaUploading = false;
+        if ($('otaStatusTxt')) $('otaStatusTxt').textContent = 'Upload interrupted — check Wi-Fi connection';
+        showToast('OTA upload interrupted', false);
+        $('btnOtaUpload').disabled = !otaSafeNow;
+      };
+      xhr.send(fd);
+    });
+  }
+
   loadVaultFromStorage();
   renderMaps();
   renderAutoTables();
   renderTccSlipTable();
   renderWizGrid(null);
   updateScopeBadges();
+  fetchOtaInfo();
   requestAnimationFrame(animLoop);
   connect();
 })();
