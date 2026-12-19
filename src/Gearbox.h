@@ -163,9 +163,13 @@ class Gearbox {
     bool     _pn_boot_silent = true;
     uint32_t _pn_zero_rpm_ms = 0;
 
-    // No-VSS N2/N3 Gear-Parity Guard & Self-Sync (prevents desynced shift chains)
+    // No-VSS N2/N3 Gear-Parity Guard & Self-Sync + N3 Sensor Fault Never-Strand Failsafe
     uint32_t _parity_bad_ms = 0;
     uint32_t _parity_hold_until_ms = 0;
+    bool     _n3_fault_active = false;
+    uint8_t  _n3_parity_trips = 0;
+    uint32_t _n3_last_trip_ms = 0;
+    uint32_t _n3_recover_ms = 0;
 
     // Fast Post-Shift TCC Re-Lock state (skip dead-air + 2x ramp when N2 == N3 in IDLE)
     bool     _tcc_relock_armed = false;

@@ -145,7 +145,7 @@ void test_four_stage_upshift_progress_completion() {
     TEST_ASSERT_EQUAL_UINT8(3, telem.gear);
     TEST_ASSERT_EQUAL_UINT8(0, telem.last_shift_timed_out);
     TEST_ASSERT_EQUAL_UINT8(SR_23, telem.last_shift_row);
-    TEST_ASSERT_EQUAL_UINT8(3, telem.last_shift_tps_bin); // 40% TPS -> nearest bin 45% (index 3)
+    TEST_ASSERT_EQUAL_UINT8(4, telem.last_shift_tps_bin); // 40% TPS -> nearest bin 35% (index 4)
 
     // First 200 ms of FINISH: Max-Pressure Latch (SPC 100% WITH Y5 still ON)
     cmd = gb.update(715, cfg, sp3, makeInputs(false, 40.0f, 70.0f), bench, telem);
@@ -253,7 +253,7 @@ void test_tcc_tunable_gating_and_non_intervening_slip() {
 
     // Warm up ATF to 60C -> TCC ramps smoothly upward to tcc_max_pct ceiling
     SolenoidCommand cmd = {};
-    for (uint32_t t = 350; t <= 1650; t += 50) {
+    for (uint32_t t = 350; t <= 1850; t += 50) {
         cmd = gb.update(t, cfg, sp3, makeInputs(false, 30.0f, 60.0f), bench, telem);
     }
     TEST_ASSERT_EQUAL_UINT8(80, cmd.tcc_pct);
@@ -336,11 +336,11 @@ void test_shift_timeout_backstop_and_bench_safety() {
 
 void test_8x8_table_interp_and_firmness_trim() {
     TcuSettings cfg = makeDefaultSettings();
-    // 1->2 row at 0%=72, 15%=74 -> halfway (7.5%) should interpolate to 73.0
-    TEST_ASSERT_FLOAT_WITHIN(0.1f, 73.0f, Gearbox::interpRow(cfg.spc_map[SR_12], 7.5f));
+    // 1->2 row on non-linear TPS_AXIS {0,5,12,22,35,50,70,100}: 0%=70, 5%=71, 12%=72 -> 2.5% = 70.5
+    TEST_ASSERT_FLOAT_WITHIN(0.1f, 70.5f, Gearbox::interpRow(cfg.spc_map[SR_12], 2.5f));
     // Nearest bin checks
     TEST_ASSERT_EQUAL_UINT8(0, Gearbox::nearestTpsBin(0.0f));
-    TEST_ASSERT_EQUAL_UINT8(3, Gearbox::nearestTpsBin(45.0f));
+    TEST_ASSERT_EQUAL_UINT8(4, Gearbox::nearestTpsBin(35.0f));
     TEST_ASSERT_EQUAL_UINT8(7, Gearbox::nearestTpsBin(100.0f));
 
     // Verify MPC cruising uses 5x8 gear-specific row (1st@0%=70, 5th@0%=78)
@@ -935,11 +935,11 @@ void test_shift_quality_grader_and_bounded_adaptives() {
     TEST_ASSERT_EQUAL_UINT8(GRADE_FLARE, telem.last_shift_grade);
     TEST_ASSERT_EQUAL_UINT8(0, telem.last_adapt_applied);
 
-    // 3. Verify asymmetric safety clamps [-5%, +12%] & Bake into Base Map
+    // 3. Verify asymmetric safety clamps [-5%, +12%] & Bake into Base Map (30% TPS -> bin 4 = 35%)
     for (int i = 0; i < 20; ++i) {
         Gearbox::applyShiftAdaptSample(cfg, cap_flare);
     }
-    TEST_ASSERT_EQUAL_INT8(ADAPT_SPC_MAX_PCT, cfg.spc_adapt[SR_34][2]);  // Strictly capped at +12%
+    TEST_ASSERT_EQUAL_INT8(ADAPT_SPC_MAX_PCT, cfg.spc_adapt[SR_34][cap_flare.tps_bin]);  // Strictly capped at +12%
     TEST_ASSERT_EQUAL_INT8(ADAPT_FILL_MAX_MS, cfg.fill_adapt_ms[SR_34]); // Strictly capped at +35ms
 
     ShiftAdaptEvent harsh_ev = { true, SR_12, 1, -1, -5, GRADE_HARSH, 2 };
@@ -949,10 +949,10 @@ void test_shift_quality_grader_and_bounded_adaptives() {
     TEST_ASSERT_EQUAL_INT8(ADAPT_SPC_MIN_PCT, cfg.spc_adapt[SR_12][1]);  // Never softer than -5%!
     TEST_ASSERT_EQUAL_INT8(ADAPT_FILL_MIN_MS, cfg.fill_adapt_ms[SR_12]); // Never shorter than -25ms!
 
-    uint8_t orig_spc_34 = cfg.spc_map[SR_34][2];
+    uint8_t orig_spc_34 = cfg.spc_map[SR_34][cap_flare.tps_bin];
     uint16_t orig_fill_34 = cfg.fill_ms[SR_34];
     Gearbox::bakeAdaptivesIntoBase(cfg);
-    TEST_ASSERT_EQUAL_UINT8(orig_spc_34 + ADAPT_SPC_MAX_PCT, cfg.spc_map[SR_34][2]);
+    TEST_ASSERT_EQUAL_UINT8(orig_spc_34 + ADAPT_SPC_MAX_PCT, cfg.spc_map[SR_34][cap_flare.tps_bin]);
     TEST_ASSERT_EQUAL_UINT16(orig_fill_34 + ADAPT_FILL_MAX_MS, cfg.fill_ms[SR_34]);
     TEST_ASSERT_EQUAL_INT8(0, cfg.spc_adapt[SR_34][2]);
     TEST_ASSERT_EQUAL_UINT16(0, cfg.adapt_count);
@@ -1009,8 +1009,9 @@ void test_profiles_comfort_2nd_launch_and_agility_hydraulics_tcc() {
         cmd_a = gb_a2.update(150 + i * 50, cfg, sp2_mid, makeInputs(false, 30.0f, 75.0f), bench, telem);
     }
     TEST_ASSERT_EQUAL_UINT8(2, telem.gear);
-    TEST_ASSERT_EQUAL_UINT8(cfg.mpc_map[1][2] + 4, cmd_a.mpc_pct); // 2nd@30%=75 + 4% Agility = 79%
-    TEST_ASSERT_GREATER_THAN_UINT8(0, cmd_a.tcc_pct);              // Locked TCC in 2nd gear!
+    uint8_t exp_mpc_a = static_cast<uint8_t>(Gearbox::interpRow(cfg.mpc_map[1], 30.0f) + 4.5f);
+    TEST_ASSERT_EQUAL_UINT8(exp_mpc_a, cmd_a.mpc_pct); // 2nd@30% + 4% Agility boost
+    TEST_ASSERT_GREATER_THAN_UINT8(0, cmd_a.tcc_pct);  // Locked TCC in 2nd gear!
 }
 
 void test_smart_tcc_micro_slip_torque_learning_and_glaze_guard() {
@@ -1035,13 +1036,13 @@ void test_smart_tcc_micro_slip_torque_learning_and_glaze_guard() {
     for (int i = 0; i < 8; ++i) { t += 25; gb.update(t, cfg, sp4, makeInputs(false, 15.0f, 80.0f), bench, telem); }
     TEST_ASSERT_EQUAL_UINT8(4, telem.gear);
 
-    // 1. Verify target slip scales up with load: tight 20 RPM @ 15% TPS -> looser 95 RPM @ 75% TPS!
-    gb.update(t + 25, cfg, sp4, makeInputs(false, 15.0f, 80.0f), bench, telem);
+    // 1. Verify target slip scales up with load: tight 20 RPM @ 12% TPS -> looser 85 RPM @ 70% TPS!
+    gb.update(t + 25, cfg, sp4, makeInputs(false, 12.0f, 80.0f), bench, telem);
     uint16_t slip_low_load = telem.tcc_target_slip;
-    gb.update(t + 50, cfg, sp4, makeInputs(false, 75.0f, 80.0f), bench, telem);
+    gb.update(t + 50, cfg, sp4, makeInputs(false, 70.0f, 80.0f), bench, telem);
     uint16_t slip_high_load = telem.tcc_target_slip;
     TEST_ASSERT_EQUAL_UINT16(20, slip_low_load);
-    TEST_ASSERT_EQUAL_UINT16(95, slip_high_load);
+    TEST_ASSERT_EQUAL_UINT16(85, slip_high_load);
     TEST_ASSERT_GREATER_THAN_UINT16(slip_low_load, slip_high_load);
 
     // 2. Never-Strand Open-Loop Fallback when Engine RPM is unconnected (engine_rpm = 0):
@@ -1084,8 +1085,8 @@ void test_smart_tcc_micro_slip_torque_learning_and_glaze_guard() {
     }
     TEST_ASSERT_TRUE(learned_torque);
     TEST_ASSERT_EQUAL_UINT8(2, tev.gear_idx); // 4th gear = index 2
-    TEST_ASSERT_EQUAL_UINT8(2, tev.tps_bin);  // 30% TPS = bin 2
-    TEST_ASSERT_GREATER_THAN_INT8(0, cfg.tcc_adapt[2][2]);
+    TEST_ASSERT_EQUAL_UINT8(4, tev.tps_bin);  // 30% TPS -> nearest bin 35% (index 4)
+    TEST_ASSERT_GREATER_THAN_INT8(0, cfg.tcc_adapt[2][4]);
 
     // 5. 2-Second Glaze-Guard: runaway +260 RPM slip while clamped -> unlocks to 0% & enters 5s cooldown!
     SpeedReadings sp4_runaway = sp4;
@@ -1802,6 +1803,91 @@ static void test_dong_mpc_bleed_soft_landing_and_scurve_tracking() {
     TEST_ASSERT_TRUE(spc_comfort < spc_agility - 3.0f);
 }
 
+// ============================================================================
+// Test 28: N3 Sensor Fault Never-Strand Failsafe, Unified Silky Low-Load/Low-RPM
+//          Across Modes & Hot Garage MPC Floor (>=48% @ >=58C)
+// ============================================================================
+static void test_n3_fault_failsafe_unified_low_load_and_hot_garage() {
+    const TransSpec& spec = getTransSpec(NAG_SMALL);
+    TcuSettings cfg = makeDefaultSettings();
+    cfg.out_speed_en = 0;
+    cfg.drive_mode   = PROFILE_STANDARD;
+    BenchCommand bench = {};
+    TcuTelemetry telem = {};
+    Gearbox gb;
+
+    // 1. N3 Sensor Fault Failsafe: N3 stays 0 across a 1->2 shift -> latches AUTO_FLAG_N3_FAULT
+    //    and prevents the infinite parity reset loop back to gear 1!
+    gb.reset();
+    uint32_t t = 1000;
+    SpeedReadings sp = {};
+    sp.hw_ok = true;
+    gb.update(t, cfg, sp, makeInputs(true, 10.0f, 70.0f), bench, telem);
+    for (int i = 0; i < 20; ++i) {
+        t += 25;
+        sp.n2_rpm = 1200.0f; sp.n3_rpm = 0.0f; sp.turbine_rpm = 1200.0f * spec.blend_k; sp.engine_rpm = 2000.0f;
+        gb.update(t, cfg, sp, makeInputs(false, 15.0f, 70.0f), bench, telem);
+    }
+    TEST_ASSERT_EQUAL_UINT8(1, telem.gear);
+    // Trigger 1->2 while N3 is completely dead (0 RPM)
+    t += 20;
+    gb.update(t, cfg, sp, makeInputs(false, 15.0f, 70.0f, true, false), bench, telem);
+    for (int i = 0; i < 65; ++i) {
+        t += 20;
+        sp.n2_rpm = 1500.0f; sp.n3_rpm = 0.0f; sp.turbine_rpm = 1500.0f; sp.engine_rpm = 1600.0f;
+        gb.update(t, cfg, sp, makeInputs(false, 15.0f, 70.0f), bench, telem);
+    }
+    TEST_ASSERT_EQUAL_UINT8(2, telem.gear);
+    TEST_ASSERT_TRUE((telem.auto_flags & AUTO_FLAG_N3_FAULT) != 0);
+    // Continue rolling for 500 ms with N3 == 0: gear MUST stay 2 (no parity loop back to 1!)
+    for (int i = 0; i < 25; ++i) {
+        t += 20;
+        gb.update(t, cfg, sp, makeInputs(false, 15.0f, 70.0f), bench, telem);
+    }
+    TEST_ASSERT_EQUAL_UINT8(2, telem.gear);
+    // When N3 signal returns cleanly (>=200 RPM for 200 ms), N3 fault auto-clears!
+    for (int i = 0; i < 15; ++i) {
+        t += 20;
+        sp.n3_rpm = 1500.0f;
+        gb.update(t, cfg, sp, makeInputs(false, 15.0f, 70.0f), bench, telem);
+    }
+    TEST_ASSERT_TRUE((telem.auto_flags & AUTO_FLAG_N3_FAULT) == 0);
+
+    // 2. Unified Silky Coast Downshift: Agility 3->2 @ 0% TPS, 1000 RPM matches Standard's soft MPC bleed!
+    auto measureCoast32Mpc = [&](uint8_t mode) -> float {
+        cfg.drive_mode = mode;
+        cfg.out_speed_en = 1;
+        gb.reset();
+        uint32_t tm = 1000;
+        SpeedReadings s0 = {}; s0.hw_ok = true;
+        gb.update(tm, cfg, s0, makeInputs(true, 0.0f, 70.0f), bench, telem);
+        SpeedReadings s3 = makeForwardSpeeds(NAG_SMALL, 3, 700.0f); // turb ~1040 RPM
+        for (int i = 0; i < 35; ++i) { tm += 20; gb.update(tm, cfg, s3, makeInputs(false, 0.0f, 70.0f), bench, telem); }
+        tm += 20;
+        gb.update(tm, cfg, s3, makeInputs(false, 0.0f, 70.0f, false, true), bench, telem);
+        float min_mpc = 100.0f;
+        for (int i = 0; i < 45; ++i) {
+            tm += 15;
+            SolenoidCommand c = gb.update(tm, cfg, s3, makeInputs(false, 0.0f, 70.0f), bench, telem);
+            if (telem.stage == STAGE_OVERLAP && c.mpc_f < min_mpc) min_mpc = c.mpc_f;
+        }
+        return min_mpc;
+    };
+    float mpc_std = measureCoast32Mpc(PROFILE_STANDARD);
+    float mpc_agl = measureCoast32Mpc(PROFILE_AGILITY);
+    TEST_ASSERT_FLOAT_WITHIN(1.5f, mpc_std, mpc_agl); // Agility coast downshift is just as silky as Standard!
+
+    // 3. Hot Garage MPC Floor (>=48% at >=58C) vs Cold Softener (<35% at 25C)
+    cfg = makeDefaultSettings();
+    cfg.mpc_pn_pct = 35;
+    cfg.launch_first_en = 0;
+    gb.reset();
+    SpeedReadings idle_sp = {}; idle_sp.hw_ok = true; idle_sp.engine_rpm = 800.0f; idle_sp.n2_rpm = 400.0f;
+    gb.update(1000, cfg, idle_sp, makeInputs(true, 0.0f, 62.0f), bench, telem);
+    SolenoidCommand hot_cmd = gb.update(1050, cfg, idle_sp, makeInputs(false, 0.0f, 62.0f), bench, telem);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT8(48, hot_cmd.mpc_pct);
+}
+
 int main(int argc, char** argv) {
     (void)argc; (void)argv;
     UNITY_BEGIN();
@@ -1832,5 +1918,6 @@ int main(int argc, char** argv) {
     RUN_TEST(test_n2_n3_gear_parity_guard_and_low_speed_coast_downshift);
     RUN_TEST(test_four_zone_temperature_adaptive_engine);
     RUN_TEST(test_dong_mpc_bleed_soft_landing_and_scurve_tracking);
+    RUN_TEST(test_n3_fault_failsafe_unified_low_load_and_hot_garage);
     return UNITY_END();
 }

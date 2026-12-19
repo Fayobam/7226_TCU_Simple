@@ -1,6 +1,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const TPS_AXIS = [0, 15, 30, 45, 60, 75, 90, 100];
+  const TPS_AXIS = [0, 5, 12, 22, 35, 50, 70, 100];
   const RANGES = ['P/N', 'DRIVE', 'REVERSE'];
   const SHIFT_LABELS = [
     { name: '1→2', tag: 'Y3', cls: '' },
@@ -1331,9 +1331,10 @@
       const af = Number(t.aFlags || 0);
       const vb = $('vssTierBadge');
       if (vb) {
+        const n3f  = !!(af & 32);
         const virt = !!(af & 1);
-        vb.textContent = virt ? 'SPEED: VIRT N2/N3' : 'SPEED: HW VSS';
-        vb.className = virt ? 'badge warn' : 'badge ok';
+        vb.textContent = n3f ? 'N3 FAULT (N2 SAFE)' : (virt ? 'SPEED: VIRT N2/N3' : 'SPEED: HW VSS');
+        vb.className = n3f ? 'badge err' : (virt ? 'badge warn' : 'badge ok');
       }
       const lb = $('loadTierBadge');
       if (lb) {

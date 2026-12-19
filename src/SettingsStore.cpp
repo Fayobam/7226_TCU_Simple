@@ -4,13 +4,16 @@
 #include <cstddef>
 #include <cstring>
 
-static const char* NVS_NS     = "tcu_simple";
-static const char* NVS_KEY    = "cfg_v10";
-static const char* NVS_KEY_V9 = "cfg_v9";
-static const char* NVS_KEY_V8 = "cfg_v8";
-static const char* NVS_KEY_V7 = "cfg_v7";
-static const char* NVS_KEY_V6 = "cfg_v6";
-static const char* NVS_KEY_V5 = "cfg_v5";
+static const char* NVS_NS      = "tcu_simple";
+static const char* NVS_KEY     = "cfg_v11";
+static const char* NVS_KEY_V10 = "cfg_v10";
+static const char* NVS_KEY_V9  = "cfg_v9";
+static const char* NVS_KEY_V8  = "cfg_v8";
+static const char* NVS_KEY_V7  = "cfg_v7";
+static const char* NVS_KEY_V6  = "cfg_v6";
+static const char* NVS_KEY_V5  = "cfg_v5";
+static constexpr uint32_t SETTINGS_MAGIC_V10  = 0x7226000AUL;
+static constexpr uint16_t SETTINGS_VERSION_V10= 10;
 static constexpr uint32_t SETTINGS_MAGIC_V9   = 0x72260009UL;
 static constexpr uint16_t SETTINGS_VERSION_V9 = 9;
 static constexpr uint32_t SETTINGS_MAGIC_V8   = 0x72260008UL;
@@ -21,6 +24,50 @@ static constexpr uint32_t SETTINGS_MAGIC_V6   = 0x72260006UL;
 static constexpr uint16_t SETTINGS_VERSION_V6 = 6;
 static constexpr uint32_t SETTINGS_MAGIC_V5   = 0x72260005UL;
 static constexpr uint16_t SETTINGS_VERSION_V5 = 5;
+
+// Lossless resampling helper: migrates old linear {0,15,30,45,60,75,90,100} rows
+// onto the new non-linear v11 TPS_AXIS {0,5,12,22,35,50,70,100}.
+static const uint8_t OLD_LIN_AXIS[TPS_BIN_COUNT] = { 0, 15, 30, 45, 60, 75, 90, 100 };
+
+template <typename T>
+static void resampleRowToV11(T row[TPS_BIN_COUNT]) {
+    T orig[TPS_BIN_COUNT];
+    for (uint8_t i = 0; i < TPS_BIN_COUNT; ++i) orig[i] = row[i];
+    for (uint8_t dst = 0; dst < TPS_BIN_COUNT; ++dst) {
+        float tps = static_cast<float>(TPS_AXIS[dst]);
+        float val = static_cast<float>(orig[0]);
+        if (tps >= 100.0f) {
+            val = static_cast<float>(orig[TPS_BIN_COUNT - 1]);
+        } else {
+            for (uint8_t i = 0; i < TPS_BIN_COUNT - 1; ++i) {
+                if (tps <= static_cast<float>(OLD_LIN_AXIS[i + 1])) {
+                    float span = static_cast<float>(OLD_LIN_AXIS[i + 1] - OLD_LIN_AXIS[i]);
+                    float f = (span > 0.0f) ? ((tps - static_cast<float>(OLD_LIN_AXIS[i])) / span) : 0.0f;
+                    val = static_cast<float>(orig[i]) + f * (static_cast<float>(orig[i + 1]) - static_cast<float>(orig[i]));
+                    break;
+                }
+            }
+        }
+        row[dst] = static_cast<T>(val >= 0.0f ? (val + 0.5f) : (val - 0.5f));
+    }
+}
+
+static void resampleAllTablesToV11(TcuSettings& s) {
+    for (uint8_t g = 0; g < GEAR_ROW_COUNT; ++g)   resampleRowToV11(s.mpc_map[g]);
+    for (uint8_t r = 0; r < SHIFT_ROW_COUNT; ++r) {
+        resampleRowToV11(s.spc_map[r]);
+        resampleRowToV11(s.spc_adapt[r]);
+    }
+    for (uint8_t r = 0; r < AUTO_CURVE_COUNT; ++r) {
+        resampleRowToV11(s.auto_up_rpm[r]);
+        resampleRowToV11(s.auto_dn_rpm[r]);
+    }
+    resampleRowToV11(s.tcc_slip_target);
+    for (uint8_t g = 0; g < TCC_GEAR_COUNT; ++g) {
+        resampleRowToV11(s.tcc_map[g]);
+        resampleRowToV11(s.tcc_adapt[g]);
+    }
+}
 
 static uint8_t clampU8(uint8_t v, uint8_t lo, uint8_t hi) {
     return (v < lo) ? lo : (v > hi ? hi : v);
@@ -147,25 +194,28 @@ bool load(TcuSettings& s) {
               (tmp.magic == SETTINGS_MAGIC) &&
               (tmp.version == SETTINGS_VERSION);
 
-    // Lossless upgrade from v9, v8, v7, v6, or v5 -> v10 (preserves all calibrated maps & settings)
+    // Lossless upgrade from v10..v5 -> v11 (re-interpolates all 8-col maps onto non-linear TPS_AXIS)
     bool migrated = false;
     if (!ok) {
-        const size_t v9_len = offsetof(TcuSettings, temp_spc_adapt);
-        const size_t v8_len = offsetof(TcuSettings, tcc_fast_relock_en);
-        const size_t v7_len = offsetof(TcuSettings, tcc_learn_en);
-        const size_t v6_len = offsetof(TcuSettings, adapt_enable);
-        const size_t v5_len = offsetof(TcuSettings, drive_mode);
+        const size_t v10_len = sizeof(TcuSettings);
+        const size_t v9_len  = offsetof(TcuSettings, temp_spc_adapt);
+        const size_t v8_len  = offsetof(TcuSettings, tcc_fast_relock_en);
+        const size_t v7_len  = offsetof(TcuSettings, tcc_learn_en);
+        const size_t v6_len  = offsetof(TcuSettings, adapt_enable);
+        const size_t v5_len  = offsetof(TcuSettings, drive_mode);
         auto tryMigrate = [&](const char* key, size_t len, uint32_t mag, uint16_t ver) {
             if (prefs.getBytesLength(key) != len) return false;
             tmp = makeDefaultSettings();
             if (prefs.getBytes(key, &tmp, len) == len && tmp.magic == mag && tmp.version == ver) {
                 tmp.magic   = SETTINGS_MAGIC;
                 tmp.version = SETTINGS_VERSION;
+                resampleAllTablesToV11(tmp);
                 return true;
             }
             return false;
         };
-        if (tryMigrate(NVS_KEY_V9, v9_len, SETTINGS_MAGIC_V9, SETTINGS_VERSION_V9) ||
+        if (tryMigrate(NVS_KEY_V10, v10_len, SETTINGS_MAGIC_V10, SETTINGS_VERSION_V10) ||
+            tryMigrate(NVS_KEY_V9, v9_len, SETTINGS_MAGIC_V9, SETTINGS_VERSION_V9) ||
             tryMigrate(NVS_KEY_V8, v8_len, SETTINGS_MAGIC_V8, SETTINGS_VERSION_V8) ||
             tryMigrate(NVS_KEY_V7, v7_len, SETTINGS_MAGIC_V7, SETTINGS_VERSION_V7) ||
             tryMigrate(NVS_KEY_V6, v6_len, SETTINGS_MAGIC_V6, SETTINGS_VERSION_V6) ||

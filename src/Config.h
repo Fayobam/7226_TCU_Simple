@@ -53,7 +53,7 @@ constexpr uint8_t GEAR_ROW_COUNT   = 5; // 1st..5th
 constexpr uint8_t AUTO_CURVE_COUNT = 4; // 4 adjacent pairs: (1-2, 2-3, 3-4, 4-5) up & (2-1, 3-2, 4-3, 5-4) down
 constexpr uint8_t TCC_GEAR_COUNT   = 4; // TCC-capable gears: 2nd, 3rd, 4th, 5th
 
-static const uint8_t TPS_AXIS[TPS_BIN_COUNT] = { 0, 15, 30, 45, 60, 75, 90, 100 };
+static const uint8_t TPS_AXIS[TPS_BIN_COUNT] = { 0, 5, 12, 22, 35, 50, 70, 100 };
 
 enum ShiftRow : uint8_t {
     SR_12 = 0, // 1 -> 2 (Y3)
@@ -141,7 +141,8 @@ enum AutoStateFlags : uint8_t {
     AUTO_FLAG_ACCEL_LOAD  = 1 << 1, // Using acceleration-inferred load (no valid TPS)
     AUTO_FLAG_OVERRIDE    = 1 << 2, // Temporary manual paddle override active in Auto
     AUTO_FLAG_CORNER_HOLD = 1 << 3, // Fast-off throttle lift holding gear
-    AUTO_FLAG_LEARN_ARMED = 1 << 4  // Shadow-Learn waiting 1.5s steady-gear confirmation
+    AUTO_FLAG_LEARN_ARMED = 1 << 4, // Shadow-Learn waiting 1.5s steady-gear confirmation
+    AUTO_FLAG_N3_FAULT    = 1 << 5  // N3 sensor dropout detected (parity guard & N3 CL bypassed safely)
 };
 
 enum ShiftGrade : uint8_t {
@@ -182,8 +183,8 @@ enum LearnWizMode : uint8_t {
 // ============================================================================
 // Persistent NVS Settings (8x8 SPC, 5x8 MPC, Smart Auto, Adaptives & Smart TCC)
 // ============================================================================
-constexpr uint32_t SETTINGS_MAGIC   = 0x7226000AUL;
-constexpr uint16_t SETTINGS_VERSION = 10;
+constexpr uint32_t SETTINGS_MAGIC   = 0x7226000BUL;
+constexpr uint16_t SETTINGS_VERSION = 11;
 
 struct TcuSettings {
     uint32_t magic;
@@ -299,32 +300,31 @@ inline TcuSettings makeDefaultSettings(uint8_t variant = NAG_SMALL) {
     s.mpc_pn_pct        = 35;  // Soft P/N pressure for smooth garage-shift engagement
     s.spc_pn_pct        = 67;
 
-    // 5x8 MPC Line Pressure (dueATC / 7226_TCU_Core 70% light-load floor -> 100% by 60% TPS)
-    // Cols:              0%  15%  30%  45%  60%  75%  90% 100%
+    // 5x8 MPC Line Pressure (dueATC / 7226_TCU_Core 70% light-load floor -> 100% by ~60% TPS)
+    // Cols:              0%   5%  12%  22%  35%  50%  70% 100%
     const uint8_t def_mpc[GEAR_ROW_COUNT][TPS_BIN_COUNT] = {
-        { 70, 70, 73, 82,  95, 100, 100, 100 }, // 1st
-        { 72, 72, 75, 84,  96, 100, 100, 100 }, // 2nd
-        { 74, 74, 77, 86,  98, 100, 100, 100 }, // 3rd
-        { 76, 76, 79, 88, 100, 100, 100, 100 }, // 4th
-        { 78, 78, 81, 90, 100, 100, 100, 100 }  // 5th
+        { 70, 70, 70, 72, 76, 86, 100, 100 }, // 1st
+        { 72, 72, 72, 74, 78, 88, 100, 100 }, // 2nd
+        { 74, 74, 74, 76, 80, 90, 100, 100 }, // 3rd
+        { 76, 76, 76, 78, 82, 92, 100, 100 }, // 4th
+        { 78, 78, 78, 80, 84, 94, 100, 100 }  // 5th
     };
     for (uint8_t g = 0; g < GEAR_ROW_COUNT; ++g)
         for (uint8_t c = 0; c < TPS_BIN_COUNT; ++c)
             s.mpc_map[g][c] = def_mpc[g][c];
 
     // 8x8 SPC Shift Pressure (Higher % = Firmer shift; 722.6 4.5-ohm EDS coil cracks ~68-70% @ 14V)
-    // Seeded in the real hydraulic working window (70-99% verified by 200 Hz road traces).
-    // Y3 rows (1-2, 4-5, 2-1, 5-4) start slightly softer; 3-4 is firmest to resist K3 flare.
-    // Cols:              0%  15%  30%  45%  60%  75%  90% 100%
+    // Seeded on non-linear TPS axis for 3x granularity in 0-35% daily driving; 1->2 softened -2% at light load.
+    // Cols:              0%   5%  12%  22%  35%  50%  70% 100%
     const uint8_t def_spc[SHIFT_ROW_COUNT][TPS_BIN_COUNT] = {
-        { 72, 74, 77, 81, 85, 89, 93, 96 }, // 1->2 (Y3, road-verified bite >=70%)
-        { 74, 76, 79, 83, 87, 91, 95, 98 }, // 2->3 (Y5)
-        { 76, 78, 82, 86, 90, 94, 97, 99 }, // 3->4 (Y4, anti-flare bias)
-        { 72, 74, 77, 81, 85, 89, 93, 96 }, // 4->5 (Y3)
-        { 70, 72, 75, 78, 82, 86, 90, 93 }, // 2->1 (Y3)
-        { 72, 74, 77, 80, 84, 88, 92, 95 }, // 3->2 (Y5)
-        { 74, 76, 79, 82, 86, 90, 94, 97 }, // 4->3 (Y4)
-        { 70, 72, 75, 78, 82, 86, 90, 94 }  // 5->4 (Y3)
+        { 70, 71, 72, 74, 78, 83, 88, 96 }, // 1->2 (Y3, softened -2% light load for plush 150-180ms)
+        { 74, 75, 76, 78, 81, 85, 90, 98 }, // 2->3 (Y5)
+        { 76, 77, 78, 80, 84, 88, 93, 99 }, // 3->4 (Y4, anti-flare bias)
+        { 72, 73, 74, 76, 79, 83, 88, 96 }, // 4->5 (Y3)
+        { 70, 71, 72, 74, 76, 80, 85, 93 }, // 2->1 (Y3)
+        { 72, 73, 74, 76, 78, 82, 87, 95 }, // 3->2 (Y5)
+        { 74, 75, 76, 78, 80, 84, 89, 97 }, // 4->3 (Y4)
+        { 70, 71, 72, 74, 76, 80, 85, 94 }  // 5->4 (Y3)
     };
     for (uint8_t r = 0; r < SHIFT_ROW_COUNT; ++r)
         for (uint8_t c = 0; c < TPS_BIN_COUNT; ++c)
@@ -374,18 +374,18 @@ inline TcuSettings makeDefaultSettings(uint8_t variant = NAG_SMALL) {
     s.auto_override_ms  = 10000;       // 10 s paddle hold in Auto (or hold UP 1.2 s to resume immediately)
     s.auto_learned_cnt  = 0;
 
-    // Cols:                  0%   15%   30%   45%   60%   75%   90%  100%
+    // Cols:                  0%    5%   12%   22%   35%   50%   70%  100%
     const uint16_t def_up[AUTO_CURVE_COUNT][TPS_BIN_COUNT] = {
-        {  480,  520,  630,  780,  960, 1140, 1310, 1450 }, // 1->2 (~18..54 km/h)
-        {  850,  920, 1100, 1320, 1600, 1880, 2140, 2360 }, // 2->3 (~32..87 km/h)
-        { 1380, 1480, 1750, 2080, 2520, 2980, 3420, 3820 }, // 3->4 (~51..141 km/h)
-        { 1950, 2100, 2480, 2950, 3550, 4200, 4900, 5600 }  // 4->5 (~72..207 km/h)
+        {  480,  495,  515,  570,  680,  840, 1080, 1450 }, // 1->2 (~18..54 km/h)
+        {  850,  875,  910, 1000, 1170, 1410, 1790, 2360 }, // 2->3 (~32..87 km/h)
+        { 1380, 1415, 1465, 1605, 1860, 2230, 2830, 3820 }, // 3->4 (~51..141 km/h)
+        { 1950, 2000, 2070, 2275, 2640, 3150, 3980, 5600 }  // 4->5 (~72..207 km/h)
     };
     const uint16_t def_dn[AUTO_CURVE_COUNT][TPS_BIN_COUNT] = {
-        {  180,  250,  390,  500,  640,  800,  950, 1080 }, // 2->1 (< 0.78 * 1->2; coasting waits near stop)
-        {  600,  650,  780,  950, 1160, 1380, 1600, 1800 }, // 3->2 (< 0.78 * 2->3)
-        {  980, 1050, 1250, 1500, 1840, 2200, 2560, 2920 }, // 4->3 (< 0.78 * 3->4)
-        { 1420, 1520, 1800, 2150, 2620, 3120, 3680, 4250 }  // 5->4 (< 0.78 * 4->5)
+        {  180,  205,  240,  315,  425,  550,  750, 1080 }, // 2->1 (< 0.78 * 1->2; coasting waits near stop)
+        {  600,  620,  645,  710,  835, 1020, 1310, 1800 }, // 3->2 (< 0.78 * 2->3)
+        {  980, 1005, 1040, 1145, 1335, 1615, 2080, 2920 }, // 4->3 (< 0.78 * 3->4)
+        { 1420, 1455, 1500, 1650, 1915, 2310, 2950, 4250 }  // 5->4 (< 0.78 * 4->5)
     };
     for (uint8_t r = 0; r < AUTO_CURVE_COUNT; ++r) {
         for (uint8_t c = 0; c < TPS_BIN_COUNT; ++c) {
@@ -406,15 +406,15 @@ inline TcuSettings makeDefaultSettings(uint8_t variant = NAG_SMALL) {
     // Smart Micro-Slip TCC defaults (722.6 regulated micro-slip: tight 20-28 RPM cruise -> soft under high torque)
     s.tcc_learn_en    = 1;
     s.tcc_adapt_count = 0;
-    // Cols:                        0%  15%  30%  45%  60%  75%  90% 100%
+    // Cols:                        0%   5%  12%  22%  35%  50%  70% 100%
     const uint16_t def_tcc_slip[TPS_BIN_COUNT] = {
-        40,  20,  28,  42,  65,  95, 140, 200
+        40,  26,  20,  24,  33,  50,  85, 200
     };
     const uint8_t def_tcc_map[TCC_GEAR_COUNT][TPS_BIN_COUNT] = {
-        { 24, 38, 44, 50, 52, 44, 24,  0 }, // 2nd
-        { 28, 46, 54, 60, 62, 52, 28,  0 }, // 3rd
-        { 32, 54, 62, 68, 70, 60, 32,  0 }, // 4th
-        { 34, 58, 68, 74, 76, 65, 35,  0 }  // 5th
+        { 24, 30, 36, 41, 46, 51, 47,  0 }, // 2nd
+        { 28, 35, 44, 50, 56, 61, 55,  0 }, // 3rd
+        { 32, 40, 52, 58, 64, 69, 63,  0 }, // 4th
+        { 34, 44, 56, 63, 70, 75, 68,  0 }  // 5th
     };
     for (uint8_t c = 0; c < TPS_BIN_COUNT; ++c) {
         s.tcc_slip_target[c] = def_tcc_slip[c];

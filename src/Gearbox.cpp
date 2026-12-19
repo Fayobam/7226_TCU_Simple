@@ -130,6 +130,10 @@ void Gearbox::reset() {
     _pn_zero_rpm_ms = 0;
     _parity_bad_ms = 0;
     _parity_hold_until_ms = 0;
+    _n3_fault_active = false;
+    _n3_parity_trips = 0;
+    _n3_last_trip_ms = 0;
+    _n3_recover_ms = 0;
     _tcc_relock_armed = false;
     _tcc_relock_until_ms = 0;
     _tcc_relock_boost_until_ms = 0;
@@ -545,14 +549,16 @@ uint8_t Gearbox::applyGarageRamp(uint32_t now_ms, const TcuSettings& cfg, float 
     uint32_t elapsed = now_ms - _garage_ramp_start_ms;
     // Full-range ATF viscosity compensation for P/N -> D/R garage shifts:
     // - Cold thick oil (<45C): soften MPC by up to -10% (at <=25C) to eliminate cold engagement clunk.
-    // - Hot thin oil (>45C): boost MPC by up to +14% (at >=80C) so D/R & 1st always load positively.
+    // - Hot thin oil (>45C): boost MPC by up to +18% (at >=80C) and guarantee >=48% once >=58C
+    //   so hot D/R & 1st always load positively on the first try.
     float temp_adj = 0.0f;
     if (atf_c < 45.0f) {
         temp_adj = -clampF((45.0f - atf_c) / 20.0f, 0.0f, 1.0f) * 10.0f;
     } else {
-        temp_adj = clampF((atf_c - 45.0f) / 35.0f, 0.0f, 1.0f) * 14.0f;
+        temp_adj = clampF((atf_c - 45.0f) / 35.0f, 0.0f, 1.0f) * 18.0f;
     }
-    float start_mpc = clampF(static_cast<float>(cfg.mpc_pn_pct) + temp_adj, 20.0f, static_cast<float>(target_mpc));
+    float min_hot_floor = (atf_c >= 58.0f) ? 48.0f : 20.0f;
+    float start_mpc = clampF(static_cast<float>(cfg.mpc_pn_pct) + temp_adj, min_hot_floor, static_cast<float>(target_mpc));
     // Immediately cancel soft ramp if driver stabs throttle (>25% TPS) or timer completes
     if (elapsed >= GARAGE_RAMP_MS || tps_pct > 25.0f || start_mpc >= static_cast<float>(target_mpc)) {
         _garage_ramp_active = false;
@@ -966,13 +972,17 @@ void Gearbox::updateTcc(uint32_t now_ms,
         }
     }
 
-    // Fast Post-Shift TCC Re-Lock: skip hydraulic dead-air & 2x ramp once N2 == N3 in IDLE
-    if (cfg.tcc_fast_relock_en && _tcc_relock_armed &&
+    // Profile-Aware Fast Post-Shift TCC Re-Lock:
+    // - Comfort (C): OFF (always smooth 0.75x ramp from 0% -> zero double-bump!)
+    // - Standard (S): gentler pre-jump (bite - 8%) + 1.35x ramp (no float, no second bump)
+    // - Agility (A) & Manual (M): full crisp pre-jump (bite - 4%) + 2.0x ramp
+    if (cfg.tcc_fast_relock_en && cfg.drive_mode != PROFILE_COMFORT && _tcc_relock_armed &&
         (int32_t)(_tcc_relock_until_ms - now_ms) > 0 && target_duty > 10.0f) {
         bool gear_locked = (_gear == 5) ||
                            (sp.n2_rpm >= 200.0f && fabsf(sp.n2_rpm - sp.n3_rpm) <= 80.0f);
         if (gear_locked) {
-            float pre_jump = clampF(static_cast<float>(cfg.tcc_bite_pct) - 4.0f, 12.0f, target_duty * 0.85f);
+            float margin   = (cfg.drive_mode == PROFILE_STANDARD) ? 8.0f : 4.0f;
+            float pre_jump = clampF(static_cast<float>(cfg.tcc_bite_pct) - margin, 10.0f, target_duty * 0.80f);
             if (_tcc_cmd < pre_jump) {
                 _tcc_cmd = pre_jump;
             }
@@ -981,7 +991,8 @@ void Gearbox::updateTcc(uint32_t now_ms,
         }
     }
 
-    float relock_mult = ((int32_t)(_tcc_relock_boost_until_ms - now_ms) > 0) ? 2.0f : 1.0f;
+    float boost_factor = (cfg.drive_mode == PROFILE_STANDARD) ? 1.35f : 2.0f;
+    float relock_mult  = ((int32_t)(_tcc_relock_boost_until_ms - now_ms) > 0) ? boost_factor : 1.0f;
     float up_rate = static_cast<float>(cfg.tcc_ramp_pct_s) * pt.tcc_ramp_scale * relock_mult * dt_s;
     float dn_rate = 150.0f * dt_s; // Smoothly & quickly yields more slip as load rises
     if (_tcc_cmd < target_duty) {
@@ -1385,19 +1396,34 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                 float r_to   = spec.ratio[_target_gear - 1];
                 bool  moving = (sp.output_rpm >= ROLLING_MIN_OUT_RPM && sp.n2_rpm > 50.0f);
 
-                // Ramp time scales with TPS, Driving Profile, AND Balanced Low-Speed/Low-Load Cushion:
-                // - Spirited/mid-throttle (>=25% TPS or >=2200 RPM): 1.00x crisp linear ramp.
-                // - Low-speed, low-load upshifts: modest 1.20x stretch + gentle 0.20 ease-in (zero flare!).
-                // - Low-speed coasting downshifts: 1.45x stretch for silky city roll-downs.
+                // Unified Silky Low-Load / Low-RPM Calibration Across ALL Modes (M / C / S / A):
+                // There is zero performance benefit to harsh low-speed coast downshifts or creep upshifts
+                // in Agility or Manual. Fade out sporty SPC/ramp aggression when TPS < 12% & RPM < 1800,
+                // while keeping Agility 100% crisp above 20% TPS or 2400 RPM.
                 float tps_soft = clampF((25.0f - _shift_tps) / 25.0f, 0.0f, 1.0f);
                 float rpm_soft = (_shift_entry_turb_rpm > 100.0f)
                                      ? clampF((2200.0f - _shift_entry_turb_rpm) / 1000.0f, 0.0f, 1.0f)
                                      : 1.0f;
                 float low_load_blend = tps_soft * rpm_soft;
-                bool  low_coast_dn   = (_target_gear < _from_gear && _shift_tps < 15.0f && _shift_entry_turb_rpm < 1600.0f);
+                bool  low_coast_dn   = (_target_gear < _from_gear && _shift_tps < 15.0f && _shift_entry_turb_rpm < 1800.0f);
+                float unify_soft     = clampF((16.0f - _shift_tps) / 10.0f, 0.0f, 1.0f) *
+                                       ((_shift_entry_turb_rpm > 100.0f)
+                                            ? clampF((2200.0f - _shift_entry_turb_rpm) / 600.0f, 0.0f, 1.0f)
+                                            : 1.0f);
+                if (low_coast_dn) unify_soft = 1.0f;
+
+                // Fade out Agility's +4% SPC & 0.72x fast-ramp in the low-load/low-RPM zone
+                float eff_target_spc = target_spc;
+                if (unify_soft > 0.01f && prof.spc_offset_pct > 0) {
+                    eff_target_spc = clampF(target_spc - unify_soft * static_cast<float>(prof.spc_offset_pct), 15.0f, 100.0f);
+                }
+                float eff_ramp_scale = prof.ramp_scale;
+                if (unify_soft > 0.01f && eff_ramp_scale < 1.15f) {
+                    eff_ramp_scale = eff_ramp_scale + unify_soft * (1.15f - eff_ramp_scale);
+                }
 
                 float load_factor = 1.0f - 0.45f * clampF(_shift_tps / 100.0f, 0.0f, 1.0f);
-                float ramp_ms = static_cast<float>(cfg.overlap_ramp_ms) * load_factor * prof.ramp_scale * c_scale;
+                float ramp_ms = static_cast<float>(cfg.overlap_ramp_ms) * load_factor * eff_ramp_scale * c_scale;
                 if (low_coast_dn) {
                     ramp_ms *= 1.45f;
                 } else if (low_load_blend > 0.01f) {
@@ -1408,17 +1434,17 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                 float t_lin  = clampF(static_cast<float>(stage_elapsed) / ramp_ms, 0.0f, 1.0f);
                 float t_ramp = t_lin * (1.0f - 0.20f * low_load_blend * (1.0f - t_lin));
                 float span   = static_cast<float>(cfg.overlap_ramp_span);
-                float fill_floor = clampF(static_cast<float>(cfg.fill_spc_pct) + _shift_tps * 0.12f, 15.0f, target_spc);
+                float fill_floor = clampF(static_cast<float>(cfg.fill_spc_pct) + _shift_tps * 0.12f, 15.0f, eff_target_spc);
                 // Prevent FILL -> OVERLAP pressure dip below fill_floor (eliminates deadband delay & 2-1 bounce)
-                float spc_lo = clampF(target_spc - span, fill_floor, target_spc);
-                float spc_hi = clampF(target_spc + span * 0.5f, spc_lo, 100.0f);
+                float spc_lo = clampF(eff_target_spc - span, fill_floor, eff_target_spc);
+                float spc_hi = clampF(eff_target_spc + span * 0.5f, spc_lo, 100.0f);
                 float spc_base = spc_lo + t_ramp * (spc_hi - spc_lo);
 
                 bool finished = false;
                 bool timed_out = false;
                 bool is_y3_n3_shift = (_shift_row == SR_12 || _shift_row == SR_21 ||
                                        _shift_row == SR_45 || _shift_row == SR_54);
-                bool n3_closed_loop = (!moving && is_y3_n3_shift && sp.n2_rpm >= 200.0f);
+                bool n3_closed_loop = (!moving && !_n3_fault_active && is_y3_n3_shift && sp.n2_rpm >= 200.0f);
 
                 // Measure 85% mechanical RPM transfer time, peak turbine snap rate, lockup jerk & slip energy
                 float est_from = moving ? (sp.output_rpm * r_from) : _shift_entry_turb_rpm;
@@ -1575,16 +1601,20 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                 }
 
                 // --- Peng Dong (2015) Strategy 2: End-of-Inertia-Phase Soft-Landing SPC Taper ---
-                // Eases oncoming SPC slightly right before lockup to cancel the sudden inertia-torque step;
-                // zero pullback in Agility, Power-ON Downshift catch, or high-throttle sporty shifts.
+                // Eases oncoming SPC slightly right before lockup to cancel the sudden inertia-torque step.
+                // Unified silky landing on low-speed/low-load shifts across ALL modes (including Agility!);
+                // zero pullback on spirited Agility shifts or Power-ON Downshift catch.
+                uint8_t eff_mode = (unify_soft >= 0.85f && cfg.drive_mode != PROFILE_COMFORT)
+                                       ? static_cast<uint8_t>(PROFILE_STANDARD)
+                                       : cfg.drive_mode;
                 float sl_max = 0.0f;
                 float sl_tps_lim = 0.0f;
                 if (_shift_class != SC_PWR_ON_DN) {
-                    if (cfg.drive_mode == PROFILE_COMFORT) {
+                    if (eff_mode == PROFILE_COMFORT) {
                         sl_max = 4.8f; sl_tps_lim = 55.0f;
-                    } else if (cfg.drive_mode == PROFILE_STANDARD) {
+                    } else if (eff_mode == PROFILE_STANDARD) {
                         sl_max = 3.8f; sl_tps_lim = 48.0f;
-                    } else if (cfg.drive_mode == PROFILE_MANUAL) {
+                    } else if (eff_mode == PROFILE_MANUAL) {
                         sl_max = 2.2f; sl_tps_lim = 35.0f;
                     }
                 }
@@ -1612,6 +1642,9 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                 // - PWR_OFF_UP: moderate bleed even on 1->2/2->3 because B1/B2 hold engine-braking torque!
                 // - PWR_ON_UP: gentle bleed on 1->2/2->3 (tapers to 0% by 40% TPS), fuller bleed on 3->4/4->5 (by 55% TPS).
                 float base_mpc = static_cast<float>(cruiseMpc(cfg, _target_gear, load_tps, _shift_atf));
+                if (unify_soft > 0.01f && prof.mpc_offset_pct > 0) {
+                    base_mpc = clampF(base_mpc - unify_soft * static_cast<float>(prof.mpc_offset_pct), 55.0f, 100.0f);
+                }
                 float mpc_now  = base_mpc;
                 bool  is_fw_up = (_shift_row == SR_12 || _shift_row == SR_23);
                 float flare_abort = (_shift_class == SC_PWR_ON_DN) ? 80.0f : 50.0f;
@@ -1626,31 +1659,31 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                                   ? sinf(1.5707963f * (t_env / 0.30f))
                                   : cosf(1.5707963f * ((t_env - 0.30f) / 0.70f));
                         load_fade = clampF(1.0f - 0.65f * clampF((_shift_tps - 15.0f) / 65.0f, 0.0f, 1.0f), 0.35f, 1.0f);
-                        max_dip   = (cfg.drive_mode == PROFILE_COMFORT) ? 9.0f
-                                  : ((cfg.drive_mode == PROFILE_STANDARD) ? 8.0f : 5.5f);
+                        max_dip   = (eff_mode == PROFILE_COMFORT) ? 9.0f
+                                  : ((eff_mode == PROFILE_STANDARD) ? 8.0f : 5.5f);
                     } else if (_shift_class == SC_PWR_OFF_DN) {
                         load_fade = 1.0f;
-                        max_dip   = (cfg.drive_mode == PROFILE_COMFORT) ? 12.0f
-                                  : ((cfg.drive_mode == PROFILE_STANDARD) ? 10.0f : 5.0f);
+                        max_dip   = (eff_mode == PROFILE_COMFORT) ? 12.0f
+                                  : ((eff_mode == PROFILE_STANDARD) ? 10.0f : 5.0f);
                     } else if (_shift_class == SC_PWR_OFF_UP) {
                         load_fade = 1.0f;
                         if (is_fw_up) {
-                            max_dip = (cfg.drive_mode == PROFILE_COMFORT) ? 7.0f
-                                    : ((cfg.drive_mode == PROFILE_STANDARD) ? 6.0f : 4.0f);
+                            max_dip = (eff_mode == PROFILE_COMFORT) ? 7.0f
+                                    : ((eff_mode == PROFILE_STANDARD) ? 6.0f : 4.0f);
                         } else {
-                            max_dip = (cfg.drive_mode == PROFILE_COMFORT) ? 9.5f
-                                    : ((cfg.drive_mode == PROFILE_STANDARD) ? 8.0f : 5.0f);
+                            max_dip = (eff_mode == PROFILE_COMFORT) ? 9.5f
+                                    : ((eff_mode == PROFILE_STANDARD) ? 8.0f : 5.0f);
                         }
                     } else if (_shift_class == SC_PWR_ON_UP) {
                         float tps_lim = is_fw_up ? 40.0f : 55.0f;
                         if (_shift_tps < tps_lim) {
                             load_fade = clampF((tps_lim - _shift_tps) / tps_lim, 0.0f, 1.0f);
                             if (is_fw_up) {
-                                max_dip = (cfg.drive_mode == PROFILE_COMFORT) ? 5.0f
-                                        : ((cfg.drive_mode == PROFILE_STANDARD) ? 4.0f : 2.0f);
+                                max_dip = (eff_mode == PROFILE_COMFORT) ? 5.0f
+                                        : ((eff_mode == PROFILE_STANDARD) ? 4.0f : 2.0f);
                             } else {
-                                max_dip = (cfg.drive_mode == PROFILE_COMFORT) ? 8.5f
-                                        : ((cfg.drive_mode == PROFILE_STANDARD) ? 7.0f : 3.0f);
+                                max_dip = (eff_mode == PROFILE_COMFORT) ? 8.5f
+                                        : ((eff_mode == PROFILE_STANDARD) ? 7.0f : 3.0f);
                             }
                         }
                     }
@@ -1732,8 +1765,10 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                     int8_t  spc_d  = 0;
                     int8_t  fill_d = 0;
 
-                    // Profile-aware thresholds so Auto-Adapt never fights Comfort plushness or Agility snap
-                    uint16_t lazy_lim_ms  = (cfg.drive_mode == PROFILE_COMFORT) ? 520 : 430;
+                    // Profile- & quadrant-aware thresholds so Auto-Adapt never fights silky coast downshifts
+                    uint16_t lazy_lim_ms  = (_shift_class == SC_PWR_OFF_DN)
+                                                ? ((cfg.drive_mode == PROFILE_COMFORT) ? 680 : 620)
+                                                : ((cfg.drive_mode == PROFILE_COMFORT) ? 520 : 430);
                     uint16_t harsh_lim_ms = (cfg.drive_mode == PROFILE_AGILITY) ? 85  : 115;
                     float    harsh_rate_s = (cfg.drive_mode == PROFILE_AGILITY) ? 14500.0f : 11500.0f;
 
@@ -1758,12 +1793,19 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                     _last_adapt_spc_d  = spc_d;
                     _last_adapt_fill_d = fill_d;
 
+                    // N3 Sensor Fault Detection: if a 1->2 shift completes while N2 >= 300 yet N3 is still < 80,
+                    // N3 sensor/wiring has dropped out! Latch _n3_fault_active to prevent infinite parity reset loops.
+                    if (_shift_row == SR_12 && sp.n2_rpm >= 300.0f && sp.n3_rpm < 80.0f) {
+                        _n3_fault_active = true;
+                        _n3_recover_ms   = 0;
+                    }
+
                     // 4-Zone Temperature-Aware Clean-Sample Gate (15..112C):
                     // Zone 2 (55-85C) updates 8x8 master adaptives; Zones 0/1/3 update Temp-Zone adaptives!
                     bool temp_ok   = inputs.atf_valid && (_shift_atf >= 15.0f) && (_shift_atf <= 112.0f);
                     bool steady_ok = fabsf(load_tps - _shift_tps) <= 10.0f;
                     bool load_ok   = inputs.tps_valid || (_shift_tps <= 5.0f);
-                    bool speed_ok  = (_shift_entry_turb_rpm >= 1200.0f) && !_n2_dropout_guard && !_was_catch_shift;
+                    bool speed_ok  = (_shift_entry_turb_rpm >= 1200.0f) && !_n2_dropout_guard && !_n3_fault_active && !_was_catch_shift;
 
                     if (cfg.adapt_enable && (spc_d != 0 || fill_d != 0) &&
                         temp_ok && steady_ok && load_ok && speed_ok) {
@@ -1854,11 +1896,23 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
         else {
             updateRollingIdentity(now_ms, cfg, sp, live_ratio);
 
-            // No-VSS N2/N3 Gear-Parity Guard & Self-Sync:
+            // Auto-clear N3 Sensor Fault as soon as N3 returns cleanly (>=200 RPM for 200 ms)
+            if (_n3_fault_active) {
+                if (sp.n3_rpm >= 200.0f) {
+                    _n3_recover_ms += dt_ms;
+                    if (_n3_recover_ms >= 200) {
+                        _n3_fault_active = false;
+                        _n3_parity_trips = 0;
+                        _n3_recover_ms   = 0;
+                    }
+                } else {
+                    _n3_recover_ms = 0;
+                }
+            }
+
+            // No-VSS N2/N3 Gear-Parity Guard & Self-Sync (automatically bypassed during N3 sensor fault):
             // In 722.6 planetary geometry, Gears 1 & 5 ALWAYS have N3 == 0, while Gears 2/3/4 ALWAYS have N2 == N3.
-            // If claimed gear violates N2/N3 parity while rolling without VSS, block auto-shifts immediately
-            // and self-sync to the physically valid gear after 250 ms.
-            if (_using_virt_vss && _range == RANGE_DRIVE && _gear >= 1 && _gear <= 5 &&
+            if (_using_virt_vss && !_n3_fault_active && _range == RANGE_DRIVE && _gear >= 1 && _gear <= 5 &&
                 !_launch_pulse_active && sp.n2_rpm >= 250.0f) {
                 bool expect_n3_zero = (_gear == 1 || _gear == 5);
                 bool n3_is_zero     = (sp.n3_rpm < 80.0f);
@@ -1870,7 +1924,19 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                     _parity_bad_ms += dt_ms;
                     if (_parity_bad_ms >= 250) {
                         if (!expect_n3_zero && n3_is_zero) {
-                            _gear = (_gear == 4 && sp.n2_rpm >= 1400.0f) ? 5 : 1;
+                            // Track repeated N3==0 parity trips: 2 trips within 15 s => N3 sensor fault!
+                            if (_n3_last_trip_ms != 0 && (now_ms - _n3_last_trip_ms) <= 15000) {
+                                _n3_parity_trips++;
+                            } else {
+                                _n3_parity_trips = 1;
+                            }
+                            _n3_last_trip_ms = now_ms;
+                            if (_n3_parity_trips >= 2) {
+                                _n3_fault_active = true;
+                                _n3_recover_ms   = 0;
+                            } else {
+                                _gear = (_gear == 4 && sp.n2_rpm >= 1400.0f) ? 5 : 1;
+                            }
                         } else if (expect_n3_zero && n3_matches_n2) {
                             _gear = (_gear == 5) ? 4 : 2;
                         }
@@ -2186,6 +2252,7 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
     if (_auto_override_active)                                aflags |= AUTO_FLAG_OVERRIDE;
     if ((int32_t)(_corner_hold_until_ms - now_ms) > 0)        aflags |= AUTO_FLAG_CORNER_HOLD;
     if (_pend_learn.armed)                                    aflags |= AUTO_FLAG_LEARN_ARMED;
+    if (_n3_fault_active)                                     aflags |= AUTO_FLAG_N3_FAULT;
 
     uint8_t cfg_sp_t  = (cfg.auto_sport_pct > prof.min_sport_pct) ? cfg.auto_sport_pct : prof.min_sport_pct;
     if (cfg.drive_mode == PROFILE_COMFORT) cfg_sp_t = 0;
