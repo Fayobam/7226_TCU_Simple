@@ -42,9 +42,10 @@ constexpr float TPS_VALID_MAX_V  = 3.20f;
 constexpr float TEETH_N2 = 60.0f;
 constexpr float TEETH_N3 = 60.0f;
 
-// --- Wi-Fi AP defaults (WPA2 AP + Captive Portal) ---
-constexpr const char* AP_SSID = "SIMPLETCU";
-constexpr const char* AP_PASS = "SIMPLETCU"; // >= 8 chars for WPA2
+// --- Wi-Fi AP defaults (WPA2 AP + Captive Portal) & Firmware Version ---
+constexpr const char* FW_VERSION = "v1.4.0";
+constexpr const char* AP_SSID    = "SIMPLETCU";
+constexpr const char* AP_PASS    = "SIMPLETCU"; // >= 8 chars for WPA2
 
 // --- 8-column TPS Load Axis (shared by 8x8 SPC & 5x8 MPC tables) ---
 constexpr uint8_t TPS_BIN_COUNT    = 8;

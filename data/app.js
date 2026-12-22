@@ -1281,6 +1281,7 @@
     settingsLoaded = true;
     if (settingsFallbackTimer) { clearTimeout(settingsFallbackTimer); settingsFallbackTimer = null; }
     cfg = Object.assign({}, cfg, s);
+    if (s.fw || s.fwBuild) setFwLabel(s.fw, s.fwBuild);
     lastDialScaleMax = 0;
     NUM_FIELDS.forEach((k) => {
       const el = $('f_' + k);
@@ -1940,12 +1941,32 @@
     btn.disabled = otaUploading || !otaSafeNow || !hasFile;
   }
 
+  function setFwLabel(fw, build) {
+    const label = fw ? (build ? `${fw} · ${build}` : fw) : (build || '--');
+    if ($('otaBuildInfo')) $('otaBuildInfo').textContent = label;
+    if ($('fwPill')) {
+      // Compact pill for mobile topbar: "v1.4.0 · Dec 22" (full timestamp on tap/hover)
+      const shortDate = build ? build.split(/\s+/).slice(0, 2).join(' ') : '';
+      $('fwPill').textContent = fw ? (shortDate ? `${fw} · ${shortDate}` : fw) : 'FW --';
+      $('fwPill').title = `Firmware ${label}`;
+      $('fwPill').dataset.full = label;
+    }
+  }
+
+  if ($('fwPill')) {
+    $('fwPill').style.cursor = 'pointer';
+    $('fwPill').addEventListener('click', () => {
+      const full = $('fwPill').dataset.full;
+      if (full) showToast(`Running Firmware: ${full}`, true);
+    });
+  }
+
   async function fetchOtaInfo() {
     try {
       const r = await fetch('/api/ota_info', { cache: 'no-store' });
       if (!r.ok) return;
       const d = await r.json();
-      if ($('otaBuildInfo')) $('otaBuildInfo').textContent = d.build || '--';
+      setFwLabel(d.fw, d.build);
       if ($('otaSlotInfo') && d.maxBytes) $('otaSlotInfo').textContent = `${(d.maxBytes / 1024).toFixed(0)} KB`;
     } catch (_) {}
   }

@@ -194,10 +194,10 @@ void WebUI::begin(const TcuSettings& initial_settings) {
     };
 
     _server.on("/api/ota_info", HTTP_GET, [isOtaSafe](AsyncWebServerRequest* req) {
-        char buf[160];
+        char buf[192];
         snprintf(buf, sizeof(buf),
-                 "{\"build\":\"%s %s\",\"safe\":%s,\"maxBytes\":%lu}",
-                 __DATE__, __TIME__, isOtaSafe() ? "true" : "false",
+                 "{\"fw\":\"%s\",\"build\":\"%s %s\",\"safe\":%s,\"maxBytes\":%lu}",
+                 FW_VERSION, __DATE__, __TIME__, isOtaSafe() ? "true" : "false",
                  (unsigned long)ESP.getFreeSketchSpace());
         req->send(200, "application/json", buf);
     });
@@ -1135,6 +1135,8 @@ String WebUI::buildSettingsJson(const char* msg, bool ok) {
     doc["type"]              = "settings";
     doc["ok"]                = ok;
     doc["msg"]               = msg;
+    doc["fw"]                = FW_VERSION;
+    doc["fwBuild"]           = __DATE__ " " __TIME__;
     doc["trans_variant"]     = s.trans_variant;
     doc["launch_first_en"]   = s.launch_first_en;
     doc["out_speed_en"]      = s.out_speed_en;
