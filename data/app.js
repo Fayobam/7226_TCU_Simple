@@ -1997,10 +1997,13 @@
       if ($('otaProgBar')) $('otaProgBar').style.width = '0%';
       if ($('otaStatusTxt')) $('otaStatusTxt').textContent = 'Uploading firmware... 0%';
 
+      // Pause WebSocket traffic during 1.2 MB OTA upload so SoftAP radio & flash bus are 100% dedicated
+      if (ws) { try { ws.close(); } catch (_) {} }
       const fd = new FormData();
       fd.append('firmware', file, file.name);
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/api/ota', true);
+      xhr.setRequestHeader('X-Ota-Size', String(file.size));
       xhr.upload.onprogress = (ev) => {
         if (ev.lengthComputable) {
           const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
@@ -2016,7 +2019,7 @@
         if ($('otaStatusTxt')) $('otaStatusTxt').textContent = msg;
         showToast(msg, ok);
         if (ok) {
-          setTimeout(() => { fetchOtaInfo(); }, 4500);
+          setTimeout(() => { location.reload(); }, 5000);
         } else {
           $('btnOtaUpload').disabled = !otaSafeNow;
         }

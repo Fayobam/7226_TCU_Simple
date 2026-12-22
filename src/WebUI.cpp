@@ -7,6 +7,7 @@
 #include <Update.h>
 #include <esp_attr.h>
 #include <esp_system.h>
+#include <esp_task_wdt.h>
 #include <cstring>
 
 static constexpr uint32_t TELEM_PUSH_MS = 50; // 20 Hz live dashboard refresh (Core 0)
@@ -202,20 +203,29 @@ void WebUI::begin(const TcuSettings& initial_settings) {
         req->send(200, "application/json", buf);
     });
 
+    auto setWdtMs = [](uint32_t ms) {
+        esp_task_wdt_config_t w = {};
+        w.timeout_ms     = ms;
+        w.idle_core_mask = 0;
+        w.trigger_panic  = true;
+        esp_task_wdt_reconfigure(&w);
+    };
+
     _server.on(
         "/api/ota", HTTP_POST,
-        [this](AsyncWebServerRequest* req) {
+        [this, setWdtMs](AsyncWebServerRequest* req) {
             if (_ota_ok) {
                 req->send(200, "application/json", "{\"ok\":true,\"msg\":\"Firmware flashed! Rebooting TCU...\"}");
             } else {
+                _ota_active = false;
+                setWdtMs(250);
                 String msg = _ota_err[0] ? String(_ota_err) : String("OTA upload failed");
                 msg.replace("\"", "'");
                 req->send(409, "application/json", String("{\"ok\":false,\"msg\":\"") + msg + "\"}");
             }
         },
-        [this, isOtaSafe](AsyncWebServerRequest* req, const String& filename, size_t index,
-                          uint8_t* data, size_t len, bool final) {
-            (void)req;
+        [this, isOtaSafe, setWdtMs](AsyncWebServerRequest* req, const String& filename, size_t index,
+                                    uint8_t* data, size_t len, bool final) {
             (void)filename;
             if (index == 0) {
                 _ota_ok = false;
@@ -228,8 +238,19 @@ void WebUI::begin(const TcuSettings& initial_settings) {
                     strlcpy(_ota_err, "Invalid image: select ESP32 firmware.bin", sizeof(_ota_err));
                     return;
                 }
-                if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+                // Quiesce WebSockets, W-CAN & Core 1 loop and relax WDT during SPI flash erases
+                _ota_active = true;
+                _ws.closeAll();
+                setWdtMs(15000);
+                size_t otaSize = UPDATE_SIZE_UNKNOWN;
+                if (req->hasHeader("X-Ota-Size")) {
+                    size_t hdrSz = static_cast<size_t>(req->header("X-Ota-Size").toInt());
+                    if (hdrSz > 65536 && hdrSz <= ESP.getFreeSketchSpace()) otaSize = hdrSz;
+                }
+                if (!Update.begin(otaSize, U_FLASH)) {
                     strlcpy(_ota_err, Update.errorString(), sizeof(_ota_err));
+                    _ota_active = false;
+                    setWdtMs(250);
                     return;
                 }
             }
@@ -237,20 +258,26 @@ void WebUI::begin(const TcuSettings& initial_settings) {
             if (len > 0 && Update.write(data, len) != len) {
                 strlcpy(_ota_err, Update.errorString(), sizeof(_ota_err));
                 Update.abort();
+                _ota_active = false;
+                setWdtMs(250);
                 return;
             }
             if (final) {
                 if (!isOtaSafe()) {
                     strlcpy(_ota_err, "OTA aborted: vehicle left P/N standstill", sizeof(_ota_err));
                     Update.abort();
+                    _ota_active = false;
+                    setWdtMs(250);
                     return;
                 }
                 if (Update.end(true)) {
                     _ota_ok           = true;
                     _ota_reboot_pend  = true;
-                    _ota_reboot_at_ms = millis() + 700;
+                    _ota_reboot_at_ms = millis() + 800;
                 } else {
                     strlcpy(_ota_err, Update.errorString(), sizeof(_ota_err));
+                    _ota_active = false;
+                    setWdtMs(250);
                 }
             }
         });
@@ -1277,15 +1304,19 @@ void WebUI::pushTelemetry() {
 }
 
 void WebUI::loop() {
-    _dns.processNextRequest();
-    processQueuedCommands();
-
     uint32_t now = millis();
 
     if (_ota_reboot_pend && (int32_t)(now - _ota_reboot_at_ms) >= 0) {
         _ota_reboot_pend = false;
         ESP.restart();
     }
+    if (_ota_active) {
+        // Quiesce DNS, WebSockets, NVS & W-CAN while SPI flash is being written
+        return;
+    }
+
+    _dns.processNextRequest();
+    processQueuedCommands();
 
     bool do_bcast = false;
     bool do_save  = false;

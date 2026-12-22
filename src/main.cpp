@@ -76,6 +76,14 @@ static void physicsTask(void* arg) {
     TickType_t last_wake = xTaskGetTickCount();
 
     for (;;) {
+        if (g_web.isOtaActive()) {
+            // Hold solenoids safely de-energized (0% PWM) & yield Core 1 during SPI flash writes
+            g_solenoids.apply(millis(), 100.0f, 100.0f, 0.0f, SOL_NONE, 100, 150, 65);
+            esp_task_wdt_reset();
+            vTaskDelay(pdMS_TO_TICKS(25));
+            last_wake = xTaskGetTickCount();
+            continue;
+        }
         uint32_t t0_us  = micros();
         uint32_t now_ms = millis();
 

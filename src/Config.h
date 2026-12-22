@@ -43,7 +43,7 @@ constexpr float TEETH_N2 = 60.0f;
 constexpr float TEETH_N3 = 60.0f;
 
 // --- Wi-Fi AP defaults (WPA2 AP + Captive Portal) & Firmware Version ---
-constexpr const char* FW_VERSION = "v1.4.1";
+constexpr const char* FW_VERSION = "v1.4.2";
 constexpr const char* AP_SSID    = "SIMPLETCU";
 constexpr const char* AP_PASS    = "SIMPLETCU"; // >= 8 chars for WPA2
 

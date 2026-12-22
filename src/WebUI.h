@@ -29,6 +29,7 @@ class WebUI {
                            bool& out_web_up, bool& out_web_down,
                            bool& out_wcan_up_held, bool& out_wcan_dn_held);
     bool popWizCommand(uint8_t& out_mode, bool& out_reset);
+    bool isOtaActive() const { return _ota_active; }
 
   private:
     void handleWsEvent(AsyncWebSocket* srv, AsyncWebSocketClient* client,
@@ -83,8 +84,9 @@ class WebUI {
     WCanBus  _wcan;
 
     // Standstill-interlocked Wi-Fi OTA update state (Core 0 only)
-    bool     _ota_ok = false;
-    bool     _ota_reboot_pend = false;
-    uint32_t _ota_reboot_at_ms = 0;
-    char     _ota_err[96] = {};
+    volatile bool _ota_active = false;
+    bool          _ota_ok = false;
+    bool          _ota_reboot_pend = false;
+    uint32_t      _ota_reboot_at_ms = 0;
+    char          _ota_err[96] = {};
 };
