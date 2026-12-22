@@ -37,6 +37,7 @@
 
   <nav class="tabs glass-nav" aria-label="Studio Sections">
     <button class="tab active" data-tab="live"><span class="tab-dot"></span>Cockpit</button>
+    <button class="tab" data-tab="race"><span class="tab-dot"></span>Race</button>
     <button class="tab" data-tab="auto"><span class="tab-dot"></span>Smart Auto</button>
     <button class="tab" data-tab="maps"><span class="tab-dot"></span>8&times;8 Maps</button>
     <button class="tab" data-tab="tune"><span class="tab-dot"></span>Calibration</button>
@@ -651,6 +652,56 @@
         <button class="btn" id="btnImportTune">&#8679; Import Tune JSON</button>
         <input type="file" id="importFile" accept=".json,application/json" hidden>
         <button class="btn danger" id="btnReset">Reset All to Defaults</button>
+      </div>
+    </section>
+
+    <!-- ===================== RACE / WOT PADDLES ===================== -->
+    <section id="tab-race" class="panel">
+      <div class="race-deck glass" id="raceDeck">
+        <!-- 15-LED Sequential F1 Shift-Light Bar -->
+        <div class="shift-led-bar" id="raceLeds" aria-label="RPM Shift Light Bar"></div>
+
+        <!-- Quick Profile & Fullscreen Strip -->
+        <div class="race-top">
+          <div class="race-modes" id="raceModes">
+            <button class="race-mbtn" data-rmode="0" type="button">M</button>
+            <button class="race-mbtn" data-rmode="1" type="button">C</button>
+            <button class="race-mbtn" data-rmode="2" type="button">S</button>
+            <button class="race-mbtn" data-rmode="3" type="button">A</button>
+          </div>
+          <div class="race-chips">
+            <span class="badge muted" id="raceStage">IDLE</span>
+            <span class="badge muted" id="raceAtf">ATF --</span>
+            <button class="btn sm" id="btnRaceFs" type="button" title="Toggle Fullscreen">&#x26F6; Full</button>
+          </div>
+        </div>
+
+        <!-- Giant Peripheral-Vision Gear & RPM Readout -->
+        <div class="race-hero">
+          <div class="race-gear" id="raceGear">P/N</div>
+          <div class="race-rpm-wrap">
+            <div class="race-rpm"><span id="raceRpm">0</span> <small id="raceRpmSrc">RPM</small></div>
+            <div class="race-tps-track">
+              <div class="race-tps-fill" id="raceTpsFill"></div>
+            </div>
+            <div class="race-tps-meta">
+              <span>TPS <strong id="raceTpsTxt">0%</strong></span>
+              <span>REDLINE <strong id="raceRlTxt">6200</strong></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Giant Unmissable WOT Thumb Paddles -->
+        <div class="race-paddles">
+          <button class="race-pad race-dn" id="raceDn" type="button" aria-label="Shift Down">
+            <span class="pad-icon">&minus;</span>
+            <span class="pad-lbl">DOWN</span>
+          </button>
+          <button class="race-pad race-up" id="raceUp" type="button" aria-label="Shift Up">
+            <span class="pad-icon">+</span>
+            <span class="pad-lbl">UP</span>
+          </button>
+        </div>
       </div>
     </section>
 

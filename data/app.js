@@ -1497,6 +1497,7 @@
     $('bwOut').textContent = `${t.out} RPM`;
     $('bwEng').textContent = `${t.eng} RPM`;
     updateOtaSafety(t);
+    updateRaceDeck(t);
 
     if (!scopePaused) {
       scopeBuf.push({
@@ -2029,6 +2030,112 @@
       xhr.send(fd);
     });
   }
+
+  // --- Dedicated Race / WOT Paddle Deck & 15-LED F1 Shift-Light ---
+  const RACE_LED_COUNT = 15;
+  const raceLedEls = [];
+  if ($('raceLeds')) {
+    for (let i = 0; i < RACE_LED_COUNT; i++) {
+      const el = document.createElement('span');
+      el.className = 's-led';
+      $('raceLeds').appendChild(el);
+      raceLedEls.push(el);
+    }
+  }
+
+  function updateRaceDeck(t) {
+    if (!$('raceGear')) return;
+    const rl = Number(cfg.redline_rpm || 6200);
+    const hasEng = (t.eng || 0) >= 300;
+    const rpm = Math.round(hasEng ? (t.eng || 0) : (t.turb || 0));
+
+    let gTxt = 'P/N';
+    if (t.range === 2) gTxt = 'R';
+    else if (t.range === 1) {
+      gTxt = (t.stage > 0 && t.targetGear && t.targetGear !== t.gear)
+        ? `${t.gear}→${t.targetGear}`
+        : `${t.gear || 1}`;
+    }
+    $('raceGear').textContent = gTxt;
+    $('raceRpm').textContent = rpm;
+    $('raceRpmSrc').textContent = hasEng ? 'ENG RPM' : 'TURB RPM';
+
+    const tps = Math.max(0, Math.min(100, Number(t.tpsOk ? t.tps : (t.effTps || 0))));
+    if ($('raceTpsFill')) $('raceTpsFill').style.width = `${tps.toFixed(0)}%`;
+    if ($('raceTpsTxt'))  $('raceTpsTxt').textContent = `${tps.toFixed(0)}%`;
+    if ($('raceRlTxt'))   $('raceRlTxt').textContent = `${rl}`;
+    if ($('raceStage')) {
+      $('raceStage').textContent = STAGE_NAMES[t.stage] || 'IDLE';
+      $('raceStage').className = t.stage > 0 ? 'badge warn' : 'badge muted';
+    }
+    if ($('raceAtf')) $('raceAtf').textContent = t.atfOk ? `ATF ${Number(t.atfC).toFixed(0)}°C` : 'ATF --';
+
+    document.querySelectorAll('.race-mbtn').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.rmode) === Number(t.mode || 0));
+    });
+
+    // Sequential 15-LED Shift Light: lights progressively from 65% -> 96% of redline, strobes >= 94%!
+    const startRpm = rl * 0.65;
+    const flashRpm = rl * 0.94;
+    const frac = (rpm > startRpm && rl > startRpm) ? Math.min(1, (rpm - startRpm) / (flashRpm - startRpm)) : 0;
+    const lit = Math.round(frac * RACE_LED_COUNT);
+    const strobe = (t.range === 1 && rpm >= flashRpm);
+
+    for (let i = 0; i < raceLedEls.length; i++) {
+      let cls = 's-led';
+      if (strobe) {
+        cls += ' on-w';
+      } else if (i < lit) {
+        if (i < 6) cls += ' on-g';
+        else if (i < 11) cls += ' on-a';
+        else cls += ' on-r';
+      }
+      if (raceLedEls[i].className !== cls) raceLedEls[i].className = cls;
+    }
+    if ($('raceDeck')) $('raceDeck').classList.toggle('shift-flash', strobe);
+  }
+
+  let lastRaceTapMs = 0;
+  function fireRaceShift(dir, btn) {
+    const now = performance.now();
+    if ((now - lastRaceTapMs) < 180) return; // Anti-bounce on bumpy roads
+    lastRaceTapMs = now;
+    sendJson({ cmd: dir > 0 ? 'shift_up' : 'shift_down' });
+    if (navigator.vibrate) { try { navigator.vibrate(25); } catch (_) {} }
+    if (btn) {
+      btn.classList.add('hit');
+      setTimeout(() => btn.classList.remove('hit'), 130);
+    }
+  }
+
+  if ($('raceUp')) {
+    $('raceUp').addEventListener('pointerdown', (e) => { e.preventDefault(); fireRaceShift(1, $('raceUp')); });
+  }
+  if ($('raceDn')) {
+    $('raceDn').addEventListener('pointerdown', (e) => { e.preventDefault(); fireRaceShift(-1, $('raceDn')); });
+  }
+  document.querySelectorAll('.race-mbtn').forEach((b) => {
+    b.addEventListener('click', () => sendJson({ cmd: 'set_drive_mode', mode: Number(b.dataset.rmode) }));
+  });
+  if ($('btnRaceFs') && $('raceDeck')) {
+    $('btnRaceFs').addEventListener('click', () => {
+      if (!document.fullscreenElement) {
+        $('raceDeck').requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (!$('tab-race') || !$('tab-race').classList.contains('active')) return;
+    if (e.code === 'ArrowUp' || e.code === 'ArrowRight' || e.code === 'Space') {
+      e.preventDefault();
+      fireRaceShift(1, $('raceUp'));
+    } else if (e.code === 'ArrowDown' || e.code === 'ArrowLeft') {
+      e.preventDefault();
+      fireRaceShift(-1, $('raceDn'));
+    }
+  });
 
   loadVaultFromStorage();
   renderMaps();
