@@ -140,6 +140,7 @@ class Gearbox {
 
     // Peng Dong (2015) Coordinated MPC Bleed, S-Curve Tracking & Soft-Landing state
     uint8_t  _shift_class = SC_NONE;
+    float    _ov_end_mpc = 100.0f;
     float    _ov_cl_trim = 0.0f;
     bool     _ov_cl_active = false;
     bool     _ov_soft_land_active = false;

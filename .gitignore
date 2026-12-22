@@ -2,9 +2,10 @@
 .pio/
 .vscode/
 
-# Generated web bundle & offline preview
+# Generated web bundle, offline preview & local OTA binary copy
 include/tcu_index_html.h
 preview.html
+firmware/
 
 # Python caches
 __pycache__/

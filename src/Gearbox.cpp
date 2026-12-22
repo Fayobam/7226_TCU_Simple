@@ -682,6 +682,7 @@ void Gearbox::startShift(uint32_t now_ms, uint8_t target_gear, const InputReadin
     _ov_cl_trim            = 0.0f;
     _ov_cl_active          = false;
     _ov_soft_land_active   = false;
+    _ov_end_mpc            = 100.0f;
     _prev_ov_rate_s        = 0.0f;
     _has_ov_rate           = false;
     _peak_lockup_jerk      = 0.0f;
@@ -1406,6 +1407,7 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                                      : 1.0f;
                 float low_load_blend = tps_soft * rpm_soft;
                 bool  low_coast_dn   = (_target_gear < _from_gear && _shift_tps < 15.0f && _shift_entry_turb_rpm < 1800.0f);
+                bool  velvet_coast_dn = (_shift_class == SC_PWR_OFF_DN && _shift_tps < 8.0f && _shift_entry_turb_rpm < 1600.0f);
                 float unify_soft     = clampF((16.0f - _shift_tps) / 10.0f, 0.0f, 1.0f) *
                                        ((_shift_entry_turb_rpm > 100.0f)
                                             ? clampF((2200.0f - _shift_entry_turb_rpm) / 600.0f, 0.0f, 1.0f)
@@ -1424,7 +1426,11 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
 
                 float load_factor = 1.0f - 0.45f * clampF(_shift_tps / 100.0f, 0.0f, 1.0f);
                 float ramp_ms = static_cast<float>(cfg.overlap_ramp_ms) * load_factor * eff_ramp_scale * c_scale;
-                if (low_coast_dn) {
+                if (velvet_coast_dn) {
+                    // Velvet coast downshift: slow 1.75x glide so the engine spins up over 300-400 ms
+                    // instead of snapping in 100 ms and braking the wheels!
+                    ramp_ms *= 1.75f;
+                } else if (low_coast_dn) {
                     ramp_ms *= 1.45f;
                 } else if (low_load_blend > 0.01f) {
                     ramp_ms *= (1.0f + 0.20f * low_load_blend);
@@ -1435,9 +1441,15 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                 float t_ramp = t_lin * (1.0f - 0.20f * low_load_blend * (1.0f - t_lin));
                 float span   = static_cast<float>(cfg.overlap_ramp_span);
                 float fill_floor = clampF(static_cast<float>(cfg.fill_spc_pct) + _shift_tps * 0.12f, 15.0f, eff_target_spc);
-                // Prevent FILL -> OVERLAP pressure dip below fill_floor (eliminates deadband delay & 2-1 bounce)
                 float spc_lo = clampF(eff_target_spc - span, fill_floor, eff_target_spc);
                 float spc_hi = clampF(eff_target_spc + span * 0.5f, spc_lo, 100.0f);
+                if (velvet_coast_dn) {
+                    // Unlock low-pressure 10-bit SPC feathering below fill_floor on 0% TPS coast downshifts
+                    // (zero flare risk at closed throttle; feathers clutch smoothly without wheel-braking lurch).
+                    fill_floor = clampF(eff_target_spc - 12.0f, 52.0f, fill_floor);
+                    spc_lo     = clampF(eff_target_spc - 10.0f, 54.0f, eff_target_spc - 5.0f);
+                    spc_hi     = clampF(eff_target_spc - 1.5f, spc_lo + 4.0f, 100.0f);
+                }
                 float spc_base = spc_lo + t_ramp * (spc_hi - spc_lo);
 
                 bool finished = false;
@@ -1665,6 +1677,18 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                         load_fade = 1.0f;
                         max_dip   = (eff_mode == PROFILE_COMFORT) ? 12.0f
                                   : ((eff_mode == PROFILE_STANDARD) ? 10.0f : 5.0f);
+                        if (velvet_coast_dn) {
+                            // Hold MPC drained across t=0.15..0.85 (like Ultimate-NAG52 overlap2)
+                            // so off-going clutch stays completely free while SPC feathers gently;
+                            // STAGE_FINISH then glides MPC smoothly back up over 240 ms!
+                            if (t_env < 0.15f) {
+                                env = sinf(1.5707963f * (t_env / 0.15f));
+                            } else if (t_env <= 0.85f) {
+                                env = 1.0f;
+                            } else {
+                                env = 0.65f + 0.35f * cosf(1.5707963f * ((t_env - 0.85f) / 0.15f));
+                            }
+                        }
                     } else if (_shift_class == SC_PWR_OFF_UP) {
                         load_fade = 1.0f;
                         if (is_fw_up) {
@@ -1695,6 +1719,7 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
 
                 cmd.mpc_f      = mpc_now;
                 cmd.mpc_pct    = clampPct(mpc_now);
+                _ov_end_mpc    = mpc_now;
                 cmd.spc_f      = spc_now;
                 cmd.spc_pct    = clampPct(spc_now);
                 _ov_end_spc    = spc_now;
@@ -1767,7 +1792,7 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
 
                     // Profile- & quadrant-aware thresholds so Auto-Adapt never fights silky coast downshifts
                     uint16_t lazy_lim_ms  = (_shift_class == SC_PWR_OFF_DN)
-                                                ? ((cfg.drive_mode == PROFILE_COMFORT) ? 680 : 620)
+                                                ? ((cfg.drive_mode == PROFILE_COMFORT) ? 820 : 760)
                                                 : ((cfg.drive_mode == PROFILE_COMFORT) ? 520 : 430);
                     uint16_t harsh_lim_ms = (cfg.drive_mode == PROFILE_AGILITY) ? 85  : 115;
                     float    harsh_rate_s = (cfg.drive_mode == PROFILE_AGILITY) ? 14500.0f : 11500.0f;
@@ -1858,10 +1883,11 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                 // then release solenoid for the final 80 ms settle. (Timed-out shifts release immediately.)
                 uint32_t lock_ms = _last_shift_timed_out ? 0 : static_cast<uint32_t>(cfg.lock_hold_ms);
                 bool keep_sol_for_latch = (stage_elapsed < lock_ms);
-                cmd.mpc_pct    = cruiseMpc(cfg, _gear, load_tps, inputs.atf_temp_c);
-                // On downshifts (160 ms), light-load upshifts (<25% TPS, 100 ms), or any soft-landed shift (90 ms),
-                // glide SPC smoothly from exact OVERLAP exit pressure (_ov_end_spc) -> 100% (no lockup slam!)
-                uint32_t glide_ms = (_gear < _from_gear) ? 160
+                uint8_t finish_mpc_u8 = cruiseMpc(cfg, _gear, load_tps, inputs.atf_temp_c);
+                float   finish_mpc_f  = static_cast<float>(finish_mpc_u8);
+                // On downshifts (240 ms dual SPC+MPC glide!), light-load upshifts (<25% TPS, 100 ms),
+                // or any soft-landed shift (90 ms), glide smoothly from exact OVERLAP exit pressure -> target!
+                uint32_t glide_ms = (_gear < _from_gear) ? 240
                                   : ((_shift_tps < 25.0f && _shift_entry_turb_rpm < 2200.0f) ? 100
                                   : (_ov_soft_land_active ? 90 : 0));
                 if (glide_ms > 0 && stage_elapsed < glide_ms) {
@@ -1869,7 +1895,16 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                     float spc_start = clampF(_ov_end_spc, 40.0f, 100.0f);
                     cmd.spc_f   = spc_start + f * (100.0f - spc_start);
                     cmd.spc_pct = clampPct(cmd.spc_f);
+                    if (_gear < _from_gear && _ov_end_mpc < finish_mpc_f) {
+                        cmd.mpc_f   = _ov_end_mpc + f * (finish_mpc_f - _ov_end_mpc);
+                        cmd.mpc_pct = clampPct(cmd.mpc_f);
+                    } else {
+                        cmd.mpc_f   = finish_mpc_f;
+                        cmd.mpc_pct = finish_mpc_u8;
+                    }
                 } else {
+                    cmd.mpc_f   = finish_mpc_f;
+                    cmd.mpc_pct = finish_mpc_u8;
                     cmd.spc_f   = 100.0f;
                     cmd.spc_pct = 100;
                 }
