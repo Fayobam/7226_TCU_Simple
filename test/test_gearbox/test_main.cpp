@@ -701,12 +701,22 @@ void test_smart_auto_never_strand_no_vss_no_tps() {
     TEST_ASSERT_EQUAL_UINT8(STAGE_IDLE, telem.stage);
     TEST_ASSERT_EQUAL_UINT8(2, telem.gear);
 
-    // Once speed settles smoothly at 160 out_rpm after guard window (>900 ms), gentle coast 2->1 triggers cleanly!
-    SpeedReadings s2_slow = makeForwardSpeeds(NAG_SMALL, 2, 160.0f);
-    s2_slow.output_rpm = 0.0f;
+    // In v1.5.1 Standard (S), rolling coast 2->1 at 160 out_rpm (~6 km/h) is intentionally blocked
+    // to prevent harsh rolling 2->1 jolts; it drops to 1st cleanly once slowing to a near-stop (<110 out_rpm).
+    SpeedReadings s2_roll = makeForwardSpeeds(NAG_SMALL, 2, 160.0f);
+    s2_roll.output_rpm = 0.0f;
+    for (int i = 0; i < 40; ++i) {
+        t += 30;
+        gb.update(t, cfg, s2_roll, makeNoTpsIn(false), bench, telem);
+    }
+    TEST_ASSERT_EQUAL_UINT8(STAGE_IDLE, telem.stage);
+    TEST_ASSERT_EQUAL_UINT8(2, telem.gear);
+
+    SpeedReadings s2_stop = makeForwardSpeeds(NAG_SMALL, 2, 90.0f);
+    s2_stop.output_rpm = 0.0f;
     for (int i = 0; i < 50; ++i) {
         t += 30;
-        gb.update(t, cfg, s2_slow, makeNoTpsIn(false), bench, telem);
+        gb.update(t, cfg, s2_stop, makeNoTpsIn(false), bench, telem);
         if (telem.stage != STAGE_IDLE) break;
     }
     TEST_ASSERT_EQUAL_UINT8(STAGE_BLEED, telem.stage);
@@ -1773,14 +1783,14 @@ static void test_dong_mpc_bleed_soft_landing_and_scurve_tracking() {
     }
     TEST_ASSERT_FALSE(cl_in_open_loop); // Pure open-loop 2->3 keeps S-curve safely disabled
 
-    // 5. Soft-Landing SPC Taper: Comfort pulls SPC back at 90% progress vs Agility (0% pullback) + logs energy
+    // 5. Soft-Landing SPC Taper: Comfort pulls SPC back at 90% progress vs Agility (0% pullback) at >=30% TPS
     cfg.out_speed_en = 1;
     auto runLateOverlapSpc = [&](uint8_t mode) -> float {
         cfg.drive_mode = mode;
-        enterGear(gb, t, 2, 1000.0f, 10.0f);
-        InputReadings inp = makeInputs(false, 10.0f, 70.0f);
+        enterGear(gb, t, 2, 1200.0f, 35.0f);
+        InputReadings inp = makeInputs(false, 35.0f, 70.0f);
         inp.up_edge = true;
-        SpeedReadings spd = makeSpeeds(1000.0f * spec.ratio[1], 1000.0f * spec.ratio[1], 1000.0f, 2500.0f, 300);
+        SpeedReadings spd = makeSpeeds(1200.0f * spec.ratio[1], 1200.0f * spec.ratio[1], 1200.0f, 3000.0f, 300);
         t += 20;
         gb.update(t, cfg, spd, inp, bench, telem);
         inp.up_edge = false;
@@ -1789,8 +1799,8 @@ static void test_dong_mpc_bleed_soft_landing_and_scurve_tracking() {
             t += 10;
             // Hold ratio at 90% progress so soft-landing taper engages cleanly
             float r90 = spec.ratio[1] + 0.90f * (spec.ratio[2] - spec.ratio[1]);
-            float turb = 1000.0f * r90;
-            spd = makeSpeeds(turb, turb, 1000.0f, turb + 50.0f, 310 + i);
+            float turb = 1200.0f * r90;
+            spd = makeSpeeds(turb, turb, 1200.0f, turb + 50.0f, 310 + i);
             SolenoidCommand c = gb.update(t, cfg, spd, inp, bench, telem);
             if (telem.stage == STAGE_OVERLAP && telem.shift_progress_pct >= 88) {
                 late_spc = c.spc_f;
@@ -1888,6 +1898,43 @@ static void test_n3_fault_failsafe_unified_low_load_and_hot_garage() {
     TEST_ASSERT_GREATER_OR_EQUAL_UINT8(48, hot_cmd.mpc_pct);
 }
 
+// ============================================================================
+// Test 29: v1.5.1 Standard Velvet Hydraulics + 1st Launch + Fuzzy Grade Hold
+// ============================================================================
+static void test_v151_standard_velvet_and_fuzzy_grade() {
+    Gearbox gb;
+    TcuSettings cfg = makeDefaultSettings();
+    cfg.out_speed_en = 1;
+    BenchCommand bench = {};
+    TcuTelemetry telem = {};
+    uint32_t t = 1000;
+
+    // 1. Standard (S) launches in 1st gear (unlike Comfort's 2nd-gear launch)
+    gb.reset();
+    cfg.drive_mode = PROFILE_STANDARD;
+    SpeedReadings sp0 = {}; sp0.hw_ok = true; sp0.engine_rpm = 800.0f;
+    gb.update(t, cfg, sp0, makeInputs(true, 0.0f, 70.0f), bench, telem);
+    for (int i = 0; i < 15; ++i) {
+        t += 20;
+        gb.update(t, cfg, sp0, makeInputs(false, 0.0f, 70.0f), bench, telem);
+    }
+    TEST_ASSERT_EQUAL_UINT8(1, telem.gear);
+
+    // 2. Sugeno Fuzzy Shift Engine: steady 35% TPS with flat speed (hill climb) -> GRADE (fuzzy_state == 1)
+    gb.reset();
+    t = 5000;
+    SpeedReadings sp3 = makeForwardSpeeds(NAG_SMALL, 3, 1400.0f);
+    gb.update(t, cfg, sp3, makeInputs(true, 0.0f, 70.0f), bench, telem);
+    t += 30;
+    gb.update(t, cfg, sp3, makeInputs(false, 35.0f, 70.0f), bench, telem);
+    // Climb a steep hill: 35% TPS while out_rpm stays flat at 1400 for ~2.5s
+    for (int i = 0; i < 80; ++i) {
+        t += 30;
+        gb.update(t, cfg, sp3, makeInputs(false, 35.0f, 70.0f), bench, telem);
+    }
+    TEST_ASSERT_EQUAL_UINT8(1, telem.fuzzy_state); // 1 = GRADE
+}
+
 int main(int argc, char** argv) {
     (void)argc; (void)argv;
     UNITY_BEGIN();
@@ -1919,5 +1966,6 @@ int main(int argc, char** argv) {
     RUN_TEST(test_four_zone_temperature_adaptive_engine);
     RUN_TEST(test_dong_mpc_bleed_soft_landing_and_scurve_tracking);
     RUN_TEST(test_n3_fault_failsafe_unified_low_load_and_hot_garage);
+    RUN_TEST(test_v151_standard_velvet_and_fuzzy_grade);
     return UNITY_END();
 }

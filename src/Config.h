@@ -43,7 +43,7 @@ constexpr float TEETH_N2 = 60.0f;
 constexpr float TEETH_N3 = 60.0f;
 
 // --- Wi-Fi AP defaults (WPA2 AP + Captive Portal) & Firmware Version ---
-constexpr const char* FW_VERSION = "v1.5.0";
+constexpr const char* FW_VERSION = "v1.5.1";
 constexpr const char* AP_SSID    = "SIMPLETCU";
 constexpr const char* AP_PASS    = "SIMPLETCU"; // >= 8 chars for WPA2
 
@@ -582,6 +582,7 @@ struct TcuTelemetry {
     uint16_t last_shift_energy;   // Relative clutch thermal slip energy index
     uint8_t  cl_track_active;     // 1 = Closed-loop S-curve inertia tracking active (VSS or N3/N2)
     uint8_t  shift_class;         // ShiftClass (0=NONE, 1=PWR_ON_UP, 2=PWR_OFF_UP, 3=PWR_OFF_DN, 4=PWR_ON_DN)
+    uint8_t  fuzzy_state;         // 0=CRUISE, 1=GRADE/HILL, 2=SPIRITED, 3=DECEL
 };
 
 // Live Guided Kiss-Point & Fill-Time Wizard status snapshot (Core 1 -> Core 0)

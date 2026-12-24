@@ -1345,8 +1345,10 @@
       }
       const spb = $('sportBadge');
       if (spb) {
-        spb.textContent = `SPORT ${t.sport ?? 25}%`;
-        spb.className = (t.sport >= 55) ? 'badge warn' : 'badge muted';
+        const fNames = ['CRUISE', 'GRADE', 'SPIRITED', 'DECEL'];
+        const fTxt = fNames[Number(t.fState || 0)] || 'CRUISE';
+        spb.textContent = `${fTxt} · ${t.sport ?? 25}%`;
+        spb.className = (t.fState === 1 || t.sport >= 55) ? 'badge warn' : 'badge muted';
       }
       const asb = $('autoStateBadge');
       if (asb) {

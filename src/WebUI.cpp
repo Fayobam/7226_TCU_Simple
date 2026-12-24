@@ -1030,6 +1030,7 @@ String WebUI::buildTelemetryJson() {
     doc["shiftEngy"]  = t.last_shift_energy;
     doc["clTrack"]    = t.cl_track_active;
     doc["sClass"]     = t.shift_class;
+    doc["fState"]     = t.fuzzy_state;
     doc["wcanMask"]   = _wcan.getOnlineNodeMask(millis());
 
     String out;

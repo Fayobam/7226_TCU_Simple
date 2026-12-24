@@ -198,6 +198,8 @@ class Gearbox {
     float    _auto_tps_filt = 0.0f;      // Slow 300ms-filtered TPS for Auto shift scheduling (prevents tip-in hunting)
     float    _tps_hist_250 = 0.0f;       // ~250ms lagged TPS baseline for fuzzy delta-TPS intent
     uint32_t _dn_req_hold_ms = 0;        // Fuzzy downshift confirmation dwell timer
+    float    _fuzzy_grade = 0.0f;        // Smooth 0..1 hill-climb / heavy-load membership
+    uint8_t  _fuzzy_state = 0;           // 0=CRUISE, 1=GRADE, 2=SPIRITED, 3=DECEL
     float    _dyn_sport = 0.0f;
     bool     _using_virt_vss = false;
     bool     _using_accel_load = false;
