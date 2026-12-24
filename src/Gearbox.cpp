@@ -1469,20 +1469,26 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                 float load_factor = 1.0f - 0.45f * clampF(_shift_tps / 100.0f, 0.0f, 1.0f);
                 float ramp_ms = static_cast<float>(cfg.overlap_ramp_ms) * load_factor * eff_ramp_scale * c_scale;
                 if (velvet_coast_dn) {
-                    // Velvet coast downshift: slow 1.75x glide so the engine spins up over 300-400 ms
-                    // instead of snapping in 100 ms and braking the wheels!
-                    ramp_ms *= 1.75f;
+                    // Velvet coast downshift: slow 1.85x glide (~830 ms warm) so the engine spins up
+                    // smoothly like feathering a manual clutch instead of braking the wheels!
+                    ramp_ms *= 1.85f;
                 } else if (low_coast_dn) {
-                    ramp_ms *= 1.45f;
+                    ramp_ms *= 1.55f;
                 } else if (low_load_blend > 0.01f) {
-                    ramp_ms *= (1.0f + 0.20f * low_load_blend);
+                    // Low-speed / low-load city shifts: stretch ramp up to 1.45x (~650 ms) for silky
+                    // manual-clutch feathering; fades cleanly to 1.00x by 30% TPS / 2200 RPM.
+                    ramp_ms *= (1.0f + 0.45f * low_load_blend);
                 }
                 if (ramp_ms < 85.0f) ramp_ms = 85.0f;
 
                 float t_lin  = clampF(static_cast<float>(stage_elapsed) / ramp_ms, 0.0f, 1.0f);
-                float t_ramp = t_lin * (1.0f - 0.20f * low_load_blend * (1.0f - t_lin));
+                float t_ramp = t_lin * (1.0f - 0.25f * low_load_blend * (1.0f - t_lin));
                 float span   = static_cast<float>(cfg.overlap_ramp_span);
                 float fill_floor = clampF(static_cast<float>(cfg.fill_spc_pct) + _shift_tps * 0.12f, 15.0f, eff_target_spc);
+                float feather_drop = (low_load_blend > 0.20f) ? (3.5f * low_load_blend) : 0.0f;
+                if (feather_drop > 0.0f) {
+                    fill_floor = clampF(fill_floor - feather_drop, 60.0f, eff_target_spc);
+                }
                 float spc_lo = clampF(eff_target_spc - span, fill_floor, eff_target_spc);
                 float spc_hi = clampF(eff_target_spc + span * 0.5f, spc_lo, 100.0f);
                 if (velvet_coast_dn) {
@@ -1567,7 +1573,9 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                         _sync_since_ms = 0;
                     }
 
-                    uint32_t timeout_ms = static_cast<uint32_t>(cfg.shift_timeout_ms * c_scale);
+                    float base_to_ms = static_cast<float>(cfg.shift_timeout_ms) * c_scale;
+                    float min_to_ms  = (velvet_coast_dn || low_load_blend > 0.40f) ? (ramp_ms + 180.0f) : base_to_ms;
+                    uint32_t timeout_ms = static_cast<uint32_t>((base_to_ms > min_to_ms) ? base_to_ms : min_to_ms);
                     if (!finished && stage_elapsed >= timeout_ms) {
                         finished = true;
                         timed_out = true;
@@ -1824,10 +1832,12 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                     int8_t  spc_d  = 0;
                     int8_t  fill_d = 0;
 
-                    // Profile- & quadrant-aware thresholds so Auto-Adapt never fights silky coast downshifts
+                    // Profile- & quadrant-aware thresholds so Auto-Adapt never fights silky feathered
+                    // low-speed city shifts or velvet coast downshifts in Comfort / Standard.
+                    bool plush_prof = (cfg.drive_mode == PROFILE_COMFORT || cfg.drive_mode == PROFILE_STANDARD);
                     uint16_t lazy_lim_ms  = (_shift_class == SC_PWR_OFF_DN)
-                                                ? ((cfg.drive_mode == PROFILE_COMFORT) ? 820 : 760)
-                                                : ((cfg.drive_mode == PROFILE_COMFORT) ? 520 : 430);
+                                                ? (plush_prof ? 960 : 840)
+                                                : ((plush_prof || low_load_blend > 0.40f) ? 680 : 430);
                     uint16_t harsh_lim_ms = (cfg.drive_mode == PROFILE_AGILITY) ? 85  : 115;
                     float    harsh_rate_s = (cfg.drive_mode == PROFILE_AGILITY) ? 14500.0f : 11500.0f;
 
