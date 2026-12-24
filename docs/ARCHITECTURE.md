@@ -1,4 +1,4 @@
-# 7226_TCU_Simple — System Architecture & Tuning Reference (`v1.5.2`)
+# 7226_TCU_Simple — System Architecture & Tuning Reference (`v1.5.3`)
 
 > **Target:** Mercedes-Benz 722.6 / NAG1 (W5A330 Small NAG & W5A580 Big NAG) on ESP32 DevKit V1 (`FayobamTCU` PCB)  
 > **Design Philosophy:** Deterministic 1 kHz real-time hydraulic control on Core 1, zero-dependency Wi-Fi Studio + W-CAN on Core 0, and **never-strand graceful degradation** for every optional sensor.
@@ -52,6 +52,7 @@ flowchart LR
 | `STATUS_LED` | `2` | Active HIGH | Heartbeat = P/N, Solid = Gear, Fast = Shift, Double = Bench, Rapid = Slip/Fault |
 
 ### Standstill & Garage-Shift Hydraulics
+- **Copper-Coil ATF Temp Compensation (`Solenoids::copperTempScale`):** Scales `MPC`, `SPC`, and `TCC` PWM duty by $R(T)/R(65\,^\circ\text{C})$ (`+0.393%/°C` copper tempco, clamped `10–120 °C`, bypassed in Bench Mode) so solenoid milliamps stay constant as ATF heats up (`0%` PWM stays strictly `0%`).
 - **KOEO Zero-PWM Standby:** In `P/N` with engine and shafts stopped (`< 150 RPM`), `MPC` and `SPC` command `100%` (= `0%` PWM) so all 6 solenoids stay completely silent and cool.
 - **Pure-Hydraulic Velvet Garage Ramp (`900 ms`):** On standstill `P/N → D/R`, `MPC` & `SPC` hold soft for `250 ms` then glide to cruise pressure over `650 ms` (cancelled immediately if `TPS > 25%`).
   - **Cold oil (`< 45 °C`):** Softens garage `MPC` up to `−10%` and launch `SPC` up to `−12%` to prevent cold clunk.
@@ -124,7 +125,7 @@ Every shift runs through 4 deterministic stages (`BLEED` → `FILL` → `OVERLAP
 
 ---
 
-## 8. Compiled Footprint (`v1.5.2`, `min_spiffs.csv`)
+## 8. Compiled Footprint (`v1.5.1`)
 
 | Component | Flash (`.text`) | Static RAM (`.bss` + `.data`) | Notes |
 | :--- | :---: | :---: | :--- |
@@ -132,4 +133,4 @@ Every shift runs through 4 deterministic stages (`BLEED` → `FILL` → `OVERLAP
 | `Inputs` + `Speeds` + `Solenoids` + `Settings` + `WCan` + `main` | `15.6 KB` | `27.4 KB` | Includes `g_rec` 200 Hz scratch buffer |
 | `WebUI.cpp` (incl. `44.0 KB` gzipped UI) | `101.6 KB` | `48.8 KB` | Includes `g_trace_ring` (8-shift `.noinit`) |
 | ESP-IDF Wi-Fi / TCP / AsyncWebServer / Arduino | `~1,063 KB` | `~44.6 KB` | Framework stack |
-| **Total (`esp32doit-devkit-v1`)** | **`1,204 KB / 1,966 KB (61.3%)`** | **`120.8 KB / 327.7 KB (36.9%)`** | `min_spiffs.csv` gives `1.90 MB` × 2 OTA slots (`+761 KB` free) |
+| **Total (`esp32doit-devkit-v1`)** | **`1,204 KB / 1,311 KB (91.9%)`** | **`120.8 KB / 327.7 KB (36.9%)`** | Default partition table reserves `1.44 MB` unused SPIFFS |

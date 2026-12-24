@@ -116,8 +116,10 @@ static void physicsTask(void* arg) {
         if (tcc_ev.valid) {
             g_web.ingestTccAdapt(tcc_ev);
         }
+        float sol_temp_c = (!telem.bench_mode && (inputs.atf_valid || inputs.atf_open_pn))
+                               ? inputs.atf_temp_c : 65.0f;
         g_solenoids.apply(now_ms, cmd.mpc_f, cmd.spc_f, cmd.tcc_f, cmd.active_sol,
-                          cfg.sol_kick_pct, cfg.sol_kick_ms, cfg.sol_hold_pct);
+                          cfg.sol_kick_pct, cfg.sol_kick_ms, cfg.sol_hold_pct, sol_temp_c);
         updateStatusLed(now_ms, speeds.hw_ok, telem);
 
         // --- High-res 200 Hz (5 ms) shift-only recorder ---
