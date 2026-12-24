@@ -153,6 +153,9 @@ void Gearbox::reset() {
     _out_accel_filt = 0.0f;
     _eff_tps_pct = 0.0f;
     _prev_tps_pct = 0.0f;
+    _auto_tps_filt = 0.0f;
+    _tps_hist_250 = 0.0f;
+    _dn_req_hold_ms = 0;
     _dyn_sport = 0.0f;
     _using_virt_vss = false;
     _using_accel_load = false;
@@ -1065,6 +1068,18 @@ void Gearbox::updateKinematicsAndIntent(uint32_t now_ms,
         _tps_rate_last_s = tps_rate_s;
         _prev_tps_pct = inputs.tps_pct;
         _eff_tps_pct  = inputs.tps_pct;
+        // Slow Auto-Schedule TPS filter (tau ~300 ms, faster above 65% for crisp WOT kickdown)
+        // + 250 ms lagged baseline for fuzzy delta-TPS intent detection.
+        if (first_kin) {
+            _auto_tps_filt = _eff_tps_pct;
+            _tps_hist_250  = _eff_tps_pct;
+        } else {
+            float tau_a = (_eff_tps_pct >= 65.0f) ? 0.12f : 0.30f;
+            float a_a   = clampF(dt_s / tau_a, 0.0f, 1.0f);
+            _auto_tps_filt += a_a * (_eff_tps_pct - _auto_tps_filt);
+            float a_h   = clampF(dt_s / 0.25f, 0.0f, 1.0f);
+            _tps_hist_250  += a_h * (_eff_tps_pct - _tps_hist_250);
+        }
 
         // Fast-Off Corner / Braking Hold: profile-scaled lift sensitivity & hold duration
         const ProfileTraits pt = getProfileTraits(cfg.drive_mode);
@@ -1089,6 +1104,8 @@ void Gearbox::updateKinematicsAndIntent(uint32_t now_ms,
             synth_tps = 12.0f + clampF((_out_accel_filt - 40.0f) / 320.0f, 0.0f, 1.0f) * 33.0f;
         }
         _eff_tps_pct += 0.25f * (synth_tps - _eff_tps_pct);
+        _auto_tps_filt = _eff_tps_pct;
+        _tps_hist_250  = _eff_tps_pct;
         _tps_rate_last_s = 0.0f;
         _dyn_sport *= 0.98f;
     }
@@ -1366,9 +1383,23 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                                             40.0f, 500.0f);
                 uint32_t fill_dur = static_cast<uint32_t>(base_fill_ms * c_scale);
                 float fill_spc = clampF(static_cast<float>(cfg.fill_spc_pct) + _shift_tps * 0.12f, 15.0f, target_spc);
-                uint8_t work_mpc = cruiseMpc(cfg, _from_gear, _shift_tps, _shift_atf);
+                float work_mpc_f = static_cast<float>(cruiseMpc(cfg, _from_gear, _shift_tps, _shift_atf));
+                // Ultimate-NAG52 COAST_32_21 / COAST_54_43 insight: on low-speed Power-OFF coast downshifts,
+                // start draining MPC ALREADY during FILL and use gentle low fill SPC so the off-going clutch
+                // releases before the on-coming clutch grips (zero tie-up / wheel-braking lurch!).
+                bool coast_fill = (_shift_class == SC_PWR_OFF_DN && _shift_tps < 8.0f && _shift_entry_turb_rpm < 1600.0f);
+                if (coast_fill) {
+                    fill_spc = clampF(static_cast<float>(cfg.fill_spc_pct) - 8.0f, 52.0f, target_spc - 4.0f);
+                    float f_fill = (fill_dur > 0) ? clampF(static_cast<float>(stage_elapsed) / static_cast<float>(fill_dur), 0.0f, 1.0f) : 1.0f;
+                    float fill_mpc_dip = ((cfg.drive_mode == PROFILE_COMFORT) ? 8.5f : 7.0f) * f_fill;
+                    work_mpc_f = clampF(work_mpc_f - fill_mpc_dip, 55.0f, work_mpc_f);
+                } else if (work_mpc_f < fill_spc) {
+                    work_mpc_f = fill_spc;
+                }
 
-                cmd.mpc_pct    = (work_mpc > clampPct(fill_spc)) ? work_mpc : clampPct(fill_spc);
+                cmd.mpc_f      = work_mpc_f;
+                cmd.mpc_pct    = clampPct(work_mpc_f);
+                cmd.spc_f      = fill_spc;
                 cmd.spc_pct    = clampPct(fill_spc);
                 cmd.tcc_pct    = 0;
                 cmd.active_sol = _shift_sol;
@@ -2062,9 +2093,17 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                 _gear >= 1 && _gear <= 5) {
 
                 uint32_t idle_dwell = now_ms - _last_idle_enter_ms;
-                uint8_t cfg_sp  = (cfg.auto_sport_pct > prof.min_sport_pct) ? cfg.auto_sport_pct : prof.min_sport_pct;
-                if (cfg.drive_mode == PROFILE_COMFORT) cfg_sp = 0;
-                float base_sp   = clampF(static_cast<float>(cfg_sp) / 100.0f, 0.0f, 1.0f);
+                // Uniform Low-Speed / Low-Load Shift Points across C / S / A:
+                // Below ~14% TPS, all Auto modes share calm, predictable city shift points;
+                // above 14..34% TPS, Comfort / Standard / Agility smoothly diverge!
+                float mode_div = clampF((_auto_tps_filt - 14.0f) / 20.0f, 0.0f, 1.0f);
+                float eff_up_scale = 1.0f + mode_div * (prof.up_rpm_scale - 1.0f);
+                float eff_dn_scale = 1.0f + mode_div * (prof.dn_rpm_scale - 1.0f);
+                float min_sp_f     = mode_div * static_cast<float>(prof.min_sport_pct);
+                float cfg_sp_f     = (static_cast<float>(cfg.auto_sport_pct) > min_sp_f)
+                                         ? static_cast<float>(cfg.auto_sport_pct) : min_sp_f;
+                if (cfg.drive_mode == PROFILE_COMFORT) cfg_sp_f = 0.0f;
+                float base_sp   = clampF(cfg_sp_f / 100.0f, 0.0f, 1.0f);
                 float eff_sp    = clampF(base_sp + (1.0f - base_sp) * _dyn_sport, 0.0f, 1.0f);
                 // 25% sportiness = 1.00x exact table; 0% = 0.92x calm; 100% = 1.22x aggressive
                 float sport_mult = (eff_sp <= 0.25f)
@@ -2077,6 +2116,7 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
 
                 // 1. Confirmed standstill step-down (1st in S/A, 2nd in Comfort/Winter)
                 if (_eff_out_rpm < 85.0f && sp.turbine_rpm < 850.0f && !dn_inhibited) {
+                    _dn_req_hold_ms = 0;
                     uint8_t stop_gear = allow_first ? 1 : 2;
                     if (_gear > stop_gear && idle_dwell >= 350) {
                         req_down = true;
@@ -2085,35 +2125,51 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                 }
                 // 2. Rolling Upshift / Downshift Curve Evaluation
                 else if (_eff_out_rpm >= 110.0f) {
-                    // Evaluate Downshift (Kickdown or Coast)
+                    // Evaluate Downshift with 3-Factor Fuzzy Intent (TPS Level, 250ms Delta, Stab Rate)
+                    bool dn_cond_met = false;
                     if (_gear > 1 && !dn_inhibited) {
                         bool skip_21 = (_gear == 2 && !allow_first && _eff_tps_pct < 65.0f);
-                        // No-VSS 2->1 overrev protection: without external HW VSS, only allow rolling auto 2->1
-                        // at low confirmed speed (<=1500 RPM turbine => <=2450 RPM in 1st) with verified N2==N3!
                         bool no_vss_21_block = (_gear == 2 && _using_virt_vss &&
                                                 (sp.turbine_rpm > 1500.0f || sp.n2_rpm < 150.0f ||
                                                  fabsf(sp.n2_rpm - sp.n3_rpm) > 130.0f));
                         if (!skip_21 && !no_vss_21_block) {
-                            float dn_rpm = interpRowU16(cfg.auto_dn_rpm[_gear - 2], _eff_tps_pct) * prof.dn_rpm_scale;
-                            if (eff_sp > 0.25f) {
+                            float tps_delta = _eff_tps_pct - _tps_hist_250;
+                            bool  fast_kick = (_eff_tps_pct >= 65.0f) ||
+                                              (tps_delta >= 22.0f && _tps_rate_last_s >= 110.0f && _eff_tps_pct >= 38.0f);
+                            bool  coast_dn  = (_auto_tps_filt < 8.0f && _eff_tps_pct < 10.0f);
+                            float sched_tps = fast_kick ? _eff_tps_pct : _auto_tps_filt;
+
+                            float dn_rpm = interpRowU16(cfg.auto_dn_rpm[_gear - 2], sched_tps) * eff_dn_scale;
+                            if (!fast_kick && !coast_dn) {
+                                // Gentle mid-throttle tip-in: hold current gear & ride supercharger torque!
+                                dn_rpm *= 0.86f;
+                            } else if (eff_sp > 0.25f) {
                                 dn_rpm *= (1.00f + ((eff_sp - 0.25f) / 0.75f) * 0.10f);
                             }
-                            float pair_up = interpRowU16(cfg.auto_up_rpm[_gear - 2], _eff_tps_pct) * prof.up_rpm_scale * sport_mult;
+                            float pair_up = interpRowU16(cfg.auto_up_rpm[_gear - 2], sched_tps) * eff_up_scale * sport_mult;
                             if (dn_rpm > pair_up * 0.80f) dn_rpm = pair_up * 0.80f;
 
                             uint32_t base_dn_dwell = (cfg.drive_mode == PROFILE_AGILITY) ? 650 : 900;
-                            uint32_t req_dwell = (_eff_tps_pct >= 75.0f) ? 400 : ((_last_auto_dir > 0) ? 1650 : base_dn_dwell);
+                            uint32_t req_dwell = fast_kick ? 350 : ((_last_auto_dir > 0) ? 1650 : base_dn_dwell);
+                            uint32_t need_hold = fast_kick ? 100 : (coast_dn ? 200 : 520);
+
                             if (_eff_out_rpm <= dn_rpm && idle_dwell >= req_dwell &&
                                 checkDownshiftSafe(cfg, sp, _gear - 1)) {
-                                req_down = true;
-                                _last_auto_dir = -1;
+                                dn_cond_met = true;
+                                _dn_req_hold_ms += dt_ms;
+                                if (_dn_req_hold_ms >= need_hold) {
+                                    req_down = true;
+                                    _last_auto_dir = -1;
+                                    _dn_req_hold_ms = 0;
+                                }
                             }
                         }
                     }
+                    if (!dn_cond_met) _dn_req_hold_ms = 0;
 
                     // Evaluate Upshift
                     if (!req_down && _gear < 5) {
-                        float up_rpm = interpRowU16(cfg.auto_up_rpm[_gear - 1], _eff_tps_pct) * prof.up_rpm_scale * sport_mult;
+                        float up_rpm = interpRowU16(cfg.auto_up_rpm[_gear - 1], _auto_tps_filt) * eff_up_scale * sport_mult;
                         float rl_cap = static_cast<float>((cfg.redline_rpm > 500) ? (cfg.redline_rpm - 250) : 5950) / spec.ratio[_gear - 1];
                         if (up_rpm > rl_cap) up_rpm = rl_cap;
 
@@ -2125,6 +2181,8 @@ SolenoidCommand Gearbox::update(uint32_t now_ms,
                             _last_auto_dir = 1;
                         }
                     }
+                } else {
+                    _dn_req_hold_ms = 0;
                 }
             }
 

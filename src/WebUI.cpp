@@ -240,6 +240,7 @@ void WebUI::begin(const TcuSettings& initial_settings) {
                 }
                 // Quiesce WebSockets, W-CAN & Core 1 loop and relax WDT during SPI flash erases
                 _ota_active = true;
+                _ota_last_chunk_ms = millis();
                 _ws.closeAll();
                 setWdtMs(15000);
                 size_t otaSize = UPDATE_SIZE_UNKNOWN;
@@ -255,6 +256,7 @@ void WebUI::begin(const TcuSettings& initial_settings) {
                 }
             }
             if (_ota_err[0] != '\0') return;
+            _ota_last_chunk_ms = millis();
             if (len > 0 && Update.write(data, len) != len) {
                 strlcpy(_ota_err, Update.errorString(), sizeof(_ota_err));
                 Update.abort();
@@ -1311,6 +1313,16 @@ void WebUI::loop() {
         ESP.restart();
     }
     if (_ota_active) {
+        // 8-second inactivity auto-recovery if a Wi-Fi client drops mid-OTA upload
+        if (!_ota_reboot_pend && (now - _ota_last_chunk_ms) > 8000) {
+            Update.abort();
+            _ota_active = false;
+            esp_task_wdt_config_t w = {};
+            w.timeout_ms     = 250;
+            w.idle_core_mask = 0;
+            w.trigger_panic  = true;
+            esp_task_wdt_reconfigure(&w);
+        }
         // Quiesce DNS, WebSockets, NVS & W-CAN while SPI flash is being written
         return;
     }

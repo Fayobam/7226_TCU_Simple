@@ -1496,8 +1496,11 @@
     $('bwN3').textContent = `${t.n3} RPM`;
     $('bwOut').textContent = `${t.out} RPM`;
     $('bwEng').textContent = `${t.eng} RPM`;
+    // Estimated road speed (3.07 diff, 225/45R17 ~1.97m circumference => 0.03850 km/h per driveshaft RPM)
+    const estKmh = Math.round(Math.max(0, Number(t.effOut || t.out || 0)) * 0.03850);
+    if ($('spdPill')) $('spdPill').textContent = `${estKmh} km/h`;
     updateOtaSafety(t);
-    updateRaceDeck(t);
+    updateRaceDeck(t, estKmh);
 
     if (!scopePaused) {
       scopeBuf.push({
@@ -2046,8 +2049,9 @@
     }
   }
 
-  function updateRaceDeck(t) {
+  function updateRaceDeck(t, estKmh) {
     if (!$('raceGear')) return;
+    if ($('raceKmh')) $('raceKmh').textContent = `${estKmh ?? 0} km/h`;
     const rl = Number(cfg.redline_rpm || 6200);
     const hasEng = (t.eng || 0) >= 300;
     const rpm = Math.round(hasEng ? (t.eng || 0) : (t.turb || 0));
@@ -2103,7 +2107,7 @@
     const now = performance.now();
     if ((now - lastRaceTapMs) < 180) return; // Anti-bounce on bumpy roads
     lastRaceTapMs = now;
-    sendJson({ cmd: dir > 0 ? 'shift_up' : 'shift_down' });
+    sendJson({ cmd: 'shift', dir: dir > 0 ? 'up' : 'down' });
     if (navigator.vibrate) { try { navigator.vibrate(25); } catch (_) {} }
     if (btn) {
       btn.classList.add('hit');
@@ -2118,7 +2122,7 @@
     $('raceDn').addEventListener('pointerdown', (e) => { e.preventDefault(); fireRaceShift(-1, $('raceDn')); });
   }
   document.querySelectorAll('.race-mbtn').forEach((b) => {
-    b.addEventListener('click', () => sendJson({ cmd: 'set_drive_mode', mode: Number(b.dataset.rmode) }));
+    b.addEventListener('click', () => sendJson({ cmd: 'set_auto_quick', drive_mode: Number(b.dataset.rmode) }));
   });
   if ($('btnRaceFs') && $('raceDeck')) {
     $('btnRaceFs').addEventListener('click', () => {
